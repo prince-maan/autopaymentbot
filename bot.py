@@ -415,10 +415,10 @@ def register_activity(chat_id, message_id=None, msg_type="general"):
 
 _raw_send_message = bot.send_message
 def orig_send_message(chat_id, text, *args, **kwargs):
-    """खाली (अदृश्य) मैसेज Telegram रद्द करे तो 👇 से दोबारा भेजता है, ताकि बॉट कभी न रुके"""
+    """खाली (अदृश्य) मैसेज Telegram रद्द करे तो "…" से दोबारा भेजता है, ताकि बॉट कभी न रुके"""
     try: return _raw_send_message(chat_id, text, *args, **kwargs)
     except Exception:
-        if text == CARRIER_TEXT: return _raw_send_message(chat_id, "👇", *args, **kwargs)
+        if text == CARRIER_TEXT: return _raw_send_message(chat_id, "…", *args, **kwargs)
         raise
 orig_send_photo = bot.send_photo
 orig_send_video = bot.send_video
@@ -836,12 +836,12 @@ def expire_qr(chat_id, message_id, course_id, amount_key, order_id):
 # ==========================================
 # 📱 BOTTOM MENU + MY ORDERS + LIVE FEED
 # ==========================================
-# बटन वाले मैसेज के लिए खाली (अदृश्य) टेक्स्ट, ताकि 👇 न दिखे
-CARRIER_TEXT = "\u200b"
+# बटन वाले मैसेज के लिए छोटा टेक्स्ट (खाली टेक्स्ट Telegram रद्द करता है)
+CARRIER_TEXT = "."  # Telegram खाली/अदृश्य टेक्स्ट नहीं मानता, इसलिए एक बिंदु
 def send_carrier(chat_id, **kwargs):
     try: return bot.send_message(chat_id, CARRIER_TEXT, **kwargs)
     except Exception:
-        return bot.send_message(chat_id, "👇", **kwargs)
+        return bot.send_message(chat_id, "…", **kwargs)
 MENU_DEFAULT = [{"text": "📦 My Orders", "action": "my_orders", "value": ""}]
 
 def esc_html(s):
@@ -862,7 +862,10 @@ def save_menu_buttons(buttons):
         {"$set": {"buttons": buttons, "my_orders_removed": removed, "updated_at": get_ist_time()}}, upsert=True)
     invalidate_cache("menu_cfg")
 
+BOTTOM_MENU_ON = False  # नीचे का बड़ा मेन्यू बंद; उसके बटन /start मैसेज के बटनों में हैं
+
 def menu_markup():
+    if not BOTTOM_MENU_ON: return None
     btns = get_menu_cfg()
     if not btns: return None
     m = telebot.types.ReplyKeyboardMarkup(resize_keyboard=True)
@@ -1086,6 +1089,23 @@ def extract_invite_link(secret_text):
     m = re.search(r"https?://[^\s<>\"']+", str(secret_text or ""))
     return m.group(0) if m else ""
 
+def course_join_pairs(course):
+    """Pack के हर चैनल का (chat_id, नाम, invite link). Multi-channel pack में secret_text में
+    '🔹 नाम:' + link की लाइनें होती हैं, और channel_ids उसी क्रम में होती हैं।"""
+    secret = str((course or {}).get("secret_text", "") or "")
+    chan_ids = list((course or {}).get("channel_ids") or [])
+    if not chan_ids and (course or {}).get("channel_id"): chan_ids = [course.get("channel_id")]
+    found = re.findall(r"🔹\s*(.+?):\s*\n\s*(https?://[^\s<>\"']+)", secret)
+    if not found:
+        url = extract_invite_link(secret)
+        if not url: return []
+        return [{"chat_id": chan_ids[0] if chan_ids else None, "name": (course or {}).get("channel_name") or "Channel", "url": url}]
+    out = []
+    for i, (name, url) in enumerate(found):
+        cid = chan_ids[i] if i < len(chan_ids) else None
+        out.append({"chat_id": int(cid) if cid is not None else None, "name": name.strip()[:40], "url": url})
+    return out
+
 def send_html_safe(chat_id, text, markup=None, protect=False):
     """HTML भेजने की कोशिश; अगर HTML गलत हो तो बिना tags के plain text भेजो (customer को कुछ न कुछ ज़रूर मिले)"""
     try:
@@ -1095,17 +1115,19 @@ def send_html_safe(chat_id, text, markup=None, protect=False):
         plain = re.sub(r"<[^>]*>", "", text)
         return bot.send_message(chat_id, plain, reply_markup=markup, protect_content=protect, msg_type="purchase")
 
-def send_request_received(user_id, link):
+def send_request_received(user_id, link, name=None):
     """Join request उठने के बाद: 'request received' मैसेज + channel का बटन"""
     scfg = get_success_cfg()
     rb = scfg["received_btn"]
     markup = InlineKeyboardMarkup()
     if rb.get("enabled", True) and link:
         markup.row(kbtn(rb.get("text") or "📺 Open Channel", url=link, style=rb.get("style")))
+    text = scfg["received_text"]
+    if name: text = f"📺 <b>{esc_html(name)}</b>\n" + text
     try:
-        orig_send_message(user_id, scfg["received_text"], reply_markup=markup if markup.keyboard else None, parse_mode="HTML")
+        orig_send_message(user_id, text, reply_markup=markup if markup.keyboard else None, parse_mode="HTML")
     except Exception:
-        try: orig_send_message(user_id, re.sub(r"<[^>]*>", "", scfg["received_text"]), reply_markup=markup if markup.keyboard else None)
+        try: orig_send_message(user_id, re.sub(r"<[^>]*>", "", text), reply_markup=markup if markup.keyboard else None)
         except Exception: pass
 
 def deliver_course_to_buyer(order, sms_text=None, is_manual=False):
@@ -1136,15 +1158,20 @@ def deliver_course_to_buyer(order, sms_text=None, is_manual=False):
     scfg = get_success_cfg()
     is_channel = bool(course.get("channel_id") or course.get("channel_ids"))
     markup = InlineKeyboardMarkup()
-    join_link = extract_invite_link(course.get("secret_text", "")) if is_channel else ""
+    pairs = course_join_pairs(course) if is_channel else []
+    join_link = pairs[0]["url"] if pairs else ""
+    is_multi = len(pairs) > 1
     if is_channel:
         # Channel pack: secret link text में नहीं दिखता, सिर्फ़ बटन में जाता है
         final_text = scfg["header"]
         if scfg["between"]: final_text += f"\n\n{scfg['between']}"
         if scfg["body"]: final_text += f"\n\n{scfg['body']}"
         mb = scfg["main_btn"]
-        if mb.get("enabled", True) and join_link:
-            markup.row(kbtn(mb.get("text") or "📢 Send Request", url=join_link, style=mb.get("style")))
+        if mb.get("enabled", True) and pairs:
+            for p in pairs[:10]:
+                label = mb.get("text") or "📢 Send Request"
+                if is_multi: label = f"{label} · {p['name']}"
+                markup.row(kbtn(label[:64], url=p["url"], style=mb.get("style")))
     else:
         final_text = f"{scfg['header']}\n\n{course.get('secret_text','')}"
         if scfg["between"]: final_text += f"\n\n{scfg['between']}"
@@ -1155,7 +1182,8 @@ def deliver_course_to_buyer(order, sms_text=None, is_manual=False):
         sent = send_html_safe(chat_id, final_text, markup, protect=is_protected())
         if is_channel and join_link and scfg["main_btn"].get("enabled", True) and sent is not None:
             join_prompts_col.update_one({"user_id": user_id, "course_id": course_id},
-                {"$set": {"chat_id": chat_id, "msg_id": sent.message_id, "invite_link": join_link, "created_at": get_ist_time()}}, upsert=True)
+                {"$set": {"chat_id": chat_id, "msg_id": sent.message_id, "invite_link": join_link, "created_at": get_ist_time(),
+                          "multi": is_multi, "pending_chats": [p["chat_id"] for p in pairs if p.get("chat_id") is not None]}}, upsert=True)
     except Exception: pass
 
     date_now = get_ist_time()
@@ -1244,11 +1272,21 @@ def handle_join_request(message):
                 fp = purchases_col.find_one_and_update({"_id": purchase["_id"], "feed_posted": {"$ne": True}}, {"$set": {"feed_posted": True}})
                 if fp: threading.Thread(target=post_live_feed, args=(feed_display_name(u_first_name, user_id), purchase_amount(purchase), channel_name, extract_invite_link(course.get("secret_text", "")) or used_link), daemon=True).start()
             except Exception: pass
-            prompt = join_prompts_col.find_one_and_delete({"user_id": user_id, "course_id": course_id})
-            if prompt:
+            prompt = join_prompts_col.find_one({"user_id": user_id, "course_id": course_id})
+            all_done = True
+            pair_name = None
+            if prompt and prompt.get("multi"):
+                join_prompts_col.update_one({"_id": prompt["_id"]}, {"$pull": {"pending_chats": int(chat_id)}})
+                left = join_prompts_col.find_one({"_id": prompt["_id"]}) or {}
+                all_done = not left.get("pending_chats")
+                pair_name = next((p["name"] for p in course_join_pairs(course) if p.get("chat_id") == int(chat_id)), None)
+            elif prompt:
+                join_prompts_col.delete_one({"_id": prompt["_id"]})
+            if prompt and all_done:
+                join_prompts_col.delete_one({"_id": prompt["_id"]})
                 try: bot.delete_message(prompt.get("chat_id", user_id), prompt.get("msg_id"))
                 except Exception: pass
-            send_request_received(user_id, (prompt or {}).get("invite_link") or used_link or extract_invite_link(course.get("secret_text", "")))
+            send_request_received(user_id, used_link or (prompt or {}).get("invite_link") or extract_invite_link(course.get("secret_text", "")), name=pair_name)
         except Exception: pass
     else:
         try:
@@ -1362,7 +1400,12 @@ def send_custom_start_menu(chat_id):
     
     cfg = get_cached_setting("start_menu")
     markup = InlineKeyboardMarkup()
-    
+    for i, mb in enumerate(get_menu_cfg()):
+        if mb.get("action") == "link" and str(mb.get("value", "")).startswith("http"):
+            markup.row(kbtn(mb["text"], url=mb["value"]))
+        else:
+            markup.row(kbtn(mb["text"], callback_data=f"mbtn_{i}"))
+
     if cfg:
         for b in cfg.get("buttons", []):
             b_url = b.get("url", "")
@@ -1413,7 +1456,7 @@ ADMIN_CATEGORIES = {
         ("🚫 Ban / Unban", "admin_ban_menu"),
     ]),
 }
-ADMIN_HOME_TEXT = "🛠 <b>Admin Panel</b>\nनीचे से कैटेगरी चुनें 👇"
+ADMIN_HOME_TEXT = "🛠 <b>Admin Panel</b>\nनीचे से कैटेगरी चुनें"
 
 def admin_home_markup():
     m = InlineKeyboardMarkup()
@@ -2128,6 +2171,15 @@ def handle_buttons(call):
     chat_id = call.message.chat.id
     msg_id = call.message.message_id
     data = call.data
+
+    if data.startswith("mbtn_"):
+        try: idx = int(data[5:])
+        except ValueError: return bot.answer_callback_query(call.id)
+        menu = get_menu_cfg()
+        bot.answer_callback_query(call.id)
+        if 0 <= idx < len(menu):
+            handle_menu_action(chat_id, menu[idx], getattr(call.from_user, "first_name", ""))
+        return
 
     if data == "close_msg":
         try: bot.delete_message(chat_id, msg_id)
