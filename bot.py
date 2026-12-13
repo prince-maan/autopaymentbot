@@ -136,6 +136,7 @@ def _to_num(v, default):
 
 CFG = load_bot_config()
 BOT_TOKEN = CFG["BOT_TOKEN"].strip()
+BOT_USERNAME = ""
 ADMIN_ID = _to_int(CFG["ADMIN_ID"])
 DB_CHANNEL_ID = _to_int(CFG["DB_CHANNEL_ID"])
 UPI_ID = CFG["UPI_ID"].strip()
@@ -1002,6 +1003,9 @@ def get_live_cfg():
 def purchase_amount(p):
     m = re.search(r"Rate: ₹([\d.]+)", str(p.get("item_info", "")))
     return m.group(1) if m else ""
+
+def _strip_html(text):
+    return re.sub(r"<[^>]*>", "", str(text or ""))
 
 def feed_display_name(raw, uid):
     cleaned = re.sub(r"\(\s*\d*\s*\)", "", re.sub(r"@\w*", "", _strip_html(raw or ""))).strip()
