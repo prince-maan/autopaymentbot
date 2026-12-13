@@ -5366,6 +5366,8 @@ def _init_extra_features(g):
     clear_user_state = g["clear_user_state"]
     _norm_uname = g["_norm_uname"]
     require_auth = g["require_auth"]
+    get_footer_text = g["get_footer_text"]
+    kbtn = g["kbtn"]
 
     rejoin_usage_col = db["rejoin_usage"]
     banned_requests_col = db["banned_channel_requests"]
@@ -5378,7 +5380,80 @@ def _init_extra_features(g):
     except Exception:
         pass
 
-    g["BOTTOM_MENU_ON"] = True
+    # Bottom keyboard और /start में extra बटन नहीं दिखेंगे
+    g["BOTTOM_MENU_ON"] = False
+
+    DEFAULT_EXTRA_TEXTS = {
+        "rejoin_intro": (
+            "🔄 <b>Channel Re-Join Center</b>\n\n"
+            "Left a channel by mistake or facing a banned channel?\n"
+            "Tap <b>Re-Join Now</b> below — we'll scan your purchased channels and show your status right away. 👇"
+        ),
+        "rejoin_ready": (
+            "✨ <b>Re-Join Link Ready!</b>\n\n"
+            "📺 <b>Channel:</b> {channel}\n"
+            "Tap the button below to send a join request — you'll be <b>auto-approved</b> instantly! ⚡\n\n"
+            "<i>Note: Re-join works only once per channel.</i>"
+        ),
+        "rejoin_limit": (
+            "⛔ <b>Re-Join Limit Reached</b>\n\n"
+            "You have already used your one-time re-join for this channel.\n"
+            "Please contact the admin if you need further help. 💬"
+        ),
+        "rejoin_banned_req": (
+            "📩 <b>Replacement Request Submitted!</b>\n\n"
+            "🚫 <b>Channel:</b> {channel} is currently unavailable/banned.\n"
+            "⏳ You've been added to our <b>waiting list</b>. As soon as a replacement channel is assigned, you'll receive an instant invite here! 🔔"
+        ),
+        "transfer_rules": (
+            "🔀 <b>Account Data Transfer</b>\n\n"
+            "Move all your purchased channels & records to another Telegram account.\n\n"
+            "📌 <b>Please read before continuing:</b>\n"
+            "• <b>One-time only:</b> Once sent, you cannot transfer again.\n"
+            "• <b>Locked after transfer:</b> The receiver cannot transfer forward or back.\n"
+            "• <b>Full shift:</b> Transferred items are removed from this account and moved to the new one.\n"
+            "• <b>Safe merge:</b> Existing purchases on the target account stay untouched.\n\n"
+            "Ready to continue? Tap <b>Transfer Now</b> below. 👇"
+        ),
+        "transfer_locked": (
+            "🔒 <b>Transfer Locked</b>\n\n"
+            "Data transfer is strictly a one-time feature.\n"
+            "This account has already used its transfer limit and cannot send or receive again. 💬"
+        ),
+        "transfer_ask_user": (
+            "✏️ <b>Enter Target Account</b>\n\n"
+            "Please send the <b>@username</b> of the account where you want to transfer your data.\n"
+            "<i>(Example: @newaccount)</i>"
+        ),
+        "transfer_confirm": (
+            "⚠️ <b>Confirm Data Transfer</b>\n\n"
+            "Are you sure you want to move all your data to <b>{target}</b>?\n"
+            "This action is <b>permanent</b> and cannot be undone."
+        ),
+        "transfer_wait_start": (
+            "🔗 <b>One Quick Step Left!</b>\n\n"
+            "The target account hasn't started this bot yet.\n"
+            "Open the link below from that account and press <b>Start</b> — your transfer will complete automatically! ⚡\n\n"
+            "<code>{link}</code>"
+        ),
+        "transfer_success_sender": (
+            "🎉 <b>Data Transfer Successful!</b>\n\n"
+            "All your eligible channels & records have been securely moved to the new account. ✅"
+        ),
+        "transfer_success_receiver": (
+            "🎉 <b>Data Transfer Received!</b>\n\n"
+            "Your transferred channels & records are now active on this account.\n"
+            "Open <b>📦 My Orders</b> and tap <b>🔄 Re-Join</b> anytime to get your join links! ⚡"
+        ),
+    }
+
+    def get_extra_texts():
+        saved = get_cached_setting("extra_features_texts") or {}
+        out = dict(DEFAULT_EXTRA_TEXTS)
+        for k in DEFAULT_EXTRA_TEXTS:
+            if saved.get(k):
+                out[k] = str(saved[k])
+        return out
 
     def is_rejoin_enabled():
         cfg = get_cached_setting("system_settings") or {}
@@ -5395,15 +5470,11 @@ def _init_extra_features(g):
         except (TypeError, ValueError):
             return 10
 
-    def send_bilingual(chat_id, en_text, hi_text, reply_markup=None, msg_type="general"):
+    def send_clean(chat_id, text, reply_markup=None, msg_type="general"):
         try:
-            bot.send_message(chat_id, en_text, parse_mode="HTML", msg_type=msg_type)
+            return bot.send_message(chat_id, text, reply_markup=reply_markup, parse_mode="HTML", msg_type=msg_type)
         except Exception:
-            bot.send_message(chat_id, re.sub(r"<[^>]*>", "", en_text), msg_type=msg_type)
-        try:
-            return bot.send_message(chat_id, hi_text, reply_markup=reply_markup, parse_mode="HTML", msg_type=msg_type)
-        except Exception:
-            return bot.send_message(chat_id, re.sub(r"<[^>]*>", "", hi_text), reply_markup=reply_markup, msg_type=msg_type)
+            return bot.send_message(chat_id, re.sub(r"<[^>]*>", "", text), reply_markup=reply_markup, msg_type=msg_type)
 
     def is_channel_banned_or_dead(channel_id):
         if channel_id is None:
@@ -5481,24 +5552,16 @@ def _init_extra_features(g):
 
     def start_rejoin_flow(user_id):
         if not is_rejoin_enabled():
-            send_bilingual(user_id, "⚠️ Re-Join feature is currently disabled.", "⚠️ री-जॉइन फीचर अभी बंद है।")
+            send_clean(user_id, "⚠️ <b>Re-Join is currently disabled by the admin.</b>")
             return
+        tx = get_extra_texts()
         markup = InlineKeyboardMarkup().row(InlineKeyboardButton("🔄 Re-Join Now", callback_data="rejoin_check_now"))
-        send_bilingual(
-            user_id,
-            "Tap <b>Re-Join Now</b> below. We will check your channels and show which ones you left or if any channel is banned.",
-            "नीचे <b>Re-Join Now</b> दबाएं। हम आपके चैनल्स चेक करेंगे और बताएंगे कि आप किससे लेफ्ट हुए हैं या कौन-सा चैनल बैन है।",
-            reply_markup=markup,
-        )
+        send_clean(user_id, tx["rejoin_intro"], reply_markup=markup)
 
     def run_rejoin_check(chat_id, user_id):
         wait_msg = None
         try:
-            wait_msg = send_bilingual(
-                chat_id,
-                "⏳ Checking your channels... Please wait.",
-                "⏳ आपके चैनल्स चेक हो रहे हैं... कृपया प्रतीक्षा करें।",
-            )
+            wait_msg = send_clean(chat_id, "⏳ <i>Checking your channels... Please wait a moment.</i>")
         except Exception:
             pass
         time.sleep(1.2)
@@ -5509,42 +5572,32 @@ def _init_extra_features(g):
             except Exception:
                 pass
 
-        en = ["📋 <b>Channel Status</b>\n"]
-        hi = ["📋 <b>चैनल स्थिति</b>\n"]
+        lines = ["📋 <b>Your Channel Status</b>\n"]
         if info["joined"]:
-            en.append("✅ <b>Joined:</b> " + ", ".join(esc_html(x["channel_name"]) for x in info["joined"]))
-            hi.append("✅ <b>अभी जॉइन हैं:</b> " + ", ".join(esc_html(x["channel_name"]) for x in info["joined"]))
+            lines.append("✅ <b>Active / Joined:</b>\n" + "\n".join(f"   • {esc_html(x['channel_name'])}" for x in info["joined"]))
         if info["left_ok"]:
-            en.append("🔄 <b>Left (Re-Join Available):</b> " + ", ".join(esc_html(x["channel_name"]) for x in info["left_ok"]))
-            hi.append("🔄 <b>लेफ्ट हुए (1 बार री-जॉइन उपलब्ध):</b> " + ", ".join(esc_html(x["channel_name"]) for x in info["left_ok"]))
+            lines.append("\n🔄 <b>Left (Re-Join Available):</b>\n" + "\n".join(f"   • {esc_html(x['channel_name'])}" for x in info["left_ok"]))
         if info["left_ex"]:
-            en.append("⛔ <b>Left (Limit Reached):</b> " + ", ".join(esc_html(x["channel_name"]) for x in info["left_ex"]))
-            hi.append("⛔ <b>लेफ्ट हुए (सीमा समाप्त):</b> " + ", ".join(esc_html(x["channel_name"]) for x in info["left_ex"]))
+            lines.append("\n⛔ <b>Left (Limit Reached):</b>\n" + "\n".join(f"   • {esc_html(x['channel_name'])}" for x in info["left_ex"]))
         if info["banned"]:
-            en.append("🚫 <b>Banned / Closed:</b> " + ", ".join(esc_html(x["channel_name"]) for x in info["banned"]))
-            hi.append("🚫 <b>बैन / बंद चैनल:</b> " + ", ".join(esc_html(x["channel_name"]) for x in info["banned"]))
+            lines.append("\n🚫 <b>Banned / Unavailable:</b>\n" + "\n".join(f"   • {esc_html(x['channel_name'])}" for x in info["banned"]))
         if not (info["joined"] or info["left_ok"] or info["left_ex"] or info["banned"]):
-            en.append("ℹ️ No purchased channels found.")
-            hi.append("ℹ️ कोई खरीदा हुआ चैनल नहीं मिला।")
+            lines.append("ℹ️ No purchased channels found on your account.")
 
         markup = InlineKeyboardMarkup()
         for it in info["left_ok"][:8]:
             markup.row(InlineKeyboardButton(f"🔄 Re-Join · {it['channel_name'][:30]}", callback_data=f"rj_do_{it['course_id']}_{it['channel_id'] or 0}"))
         for it in info["banned"][:8]:
-            markup.row(InlineKeyboardButton(f"📩 Request · {it['channel_name'][:30]}", callback_data=f"rj_req_{it['course_id']}_{it['channel_id'] or 0}"))
+            markup.row(InlineKeyboardButton(f"📩 Request Replacement · {it['channel_name'][:24]}", callback_data=f"rj_req_{it['course_id']}_{it['channel_id'] or 0}"))
 
-        send_bilingual(chat_id, "\n".join(en), "\n".join(hi), reply_markup=markup if markup.keyboard else None)
+        send_clean(chat_id, "\n".join(lines), reply_markup=markup if markup.keyboard else None)
 
         if info["left_ex"] and not info["left_ok"]:
+            tx = get_extra_texts()
             m_ex = InlineKeyboardMarkup()
             if g.get("CHAT_LINK"):
                 m_ex.row(InlineKeyboardButton("💬 Contact Admin", url=g["CHAT_LINK"]))
-            send_bilingual(
-                chat_id,
-                "⛔ You cannot re-join this channel again. Please contact the admin.",
-                "⛔ आप इस चैनल को दोबारा जॉइन नहीं कर सकते। कृपया एडमिन से बात करें।",
-                reply_markup=m_ex if m_ex.keyboard else None,
-            )
+            send_clean(chat_id, tx["rejoin_limit"], reply_markup=m_ex if m_ex.keyboard else None)
 
     def handle_banned_req(chat_id, user_id, course_id, channel_id):
         course = get_cached_course(course_id) or {}
@@ -5553,11 +5606,7 @@ def _init_extra_features(g):
         uname = u_rec.get("username") or ""
 
         if banned_requests_col.find_one({"user_id": user_id, "course_id": course_id, "channel_id": channel_id, "status": "WAITING"}):
-            send_bilingual(
-                chat_id,
-                f"ℹ️ Your request for <b>{esc_html(ch_name)}</b> is already in the waiting list.",
-                f"ℹ️ <b>{esc_html(ch_name)}</b> के लिए आपकी रिक्वेस्ट पहले से वेटिंग लिस्ट में है।",
-            )
+            send_clean(chat_id, f"ℹ️ Your replacement request for <b>{esc_html(ch_name)}</b> is already in the waiting list. ⏳")
             return
 
         req_id = "req_" + str(uuid.uuid4())[:6]
@@ -5579,32 +5628,25 @@ def _init_extra_features(g):
             )
         except Exception:
             pass
-        send_bilingual(
-            chat_id,
-            f"🚫 <b>{esc_html(ch_name)}</b> is banned/closed. Request added to waiting list.",
-            f"🚫 <b>{esc_html(ch_name)}</b> बैन या बंद हो चुका है। आपकी रिक्वेस्ट वेटिंग लिस्ट में जोड़ दी गई है।",
-        )
+        tx = get_extra_texts()
+        send_clean(chat_id, tx["rejoin_banned_req"].replace("{channel}", esc_html(ch_name)))
 
     def handle_rejoin_do(chat_id, user_id, course_id, channel_id):
         if not is_rejoin_enabled():
-            send_bilingual(chat_id, "⚠️ Re-Join is disabled.", "⚠️ री-जॉइन बंद है।")
+            send_clean(chat_id, "⚠️ <b>Re-Join is currently disabled.</b>")
             return
         if not purchases_col.find_one({"user_id": user_id, "item_info": {"$regex": re.escape(course_id)}}):
-            send_bilingual(chat_id, "❌ Purchase record not found.", "❌ खरीदी का रिकॉर्ड नहीं मिला।")
+            send_clean(chat_id, "❌ <b>Purchase record not found.</b>")
             return
         if is_channel_banned_or_dead(channel_id):
             handle_banned_req(chat_id, user_id, course_id, channel_id)
             return
+        tx = get_extra_texts()
         if _has_used_rejoin(user_id, channel_id):
             m_ex = InlineKeyboardMarkup()
             if g.get("CHAT_LINK"):
                 m_ex.row(InlineKeyboardButton("💬 Contact Admin", url=g["CHAT_LINK"]))
-            send_bilingual(
-                chat_id,
-                "⛔ You cannot re-join this channel again. Please contact the admin.",
-                "⛔ आप इस चैनल को दोबारा जॉइन नहीं कर सकते। कृपया एडमिन से बात करें।",
-                reply_markup=m_ex if m_ex.keyboard else None,
-            )
+            send_clean(chat_id, tx["rejoin_limit"], reply_markup=m_ex if m_ex.keyboard else None)
             return
         course = get_cached_course(course_id) or {}
         ch_name = channel_title_for(course)
@@ -5612,13 +5654,8 @@ def _init_extra_features(g):
         link = get_or_create_join_link(channel_id, fallback)
         markup = InlineKeyboardMarkup()
         if link:
-            markup.row(InlineKeyboardButton(f"📢 Send Join Request · {ch_name[:28]}", url=link))
-        send_bilingual(
-            chat_id,
-            f"🔄 <b>Re-Join Ready ({esc_html(ch_name)})</b>\nTap below to send join request. It will auto-approve once.",
-            f"🔄 <b>री-जॉइन तैयार ({esc_html(ch_name)})</b>\nनीचे बटन दबाकर जॉइन रिक्वेस्ट भेजें। रिक्वेस्ट भेजते ही ऑटो-अप्रूव हो जाएगा।",
-            reply_markup=markup if markup.keyboard else None,
-        )
+            markup.row(InlineKeyboardButton(f"📢 Send Join Request · {ch_name[:26]}", url=link))
+        send_clean(chat_id, tx["rejoin_ready"].replace("{channel}", esc_html(ch_name)), reply_markup=markup if markup.keyboard else None)
 
     def user_has_transfer_lock(user_id):
         u = users_col.find_one({"user_id": user_id}, {"has_sent_transfer": 1, "has_received_transfer": 1}) or {}
@@ -5632,26 +5669,17 @@ def _init_extra_features(g):
 
     def start_transfer_flow(user_id):
         if not is_transfer_enabled():
-            send_bilingual(user_id, "⚠️ Data Transfer is currently disabled.", "⚠️ डेटा ट्रांसफर अभी बंद है।")
+            send_clean(user_id, "⚠️ <b>Data Transfer is currently disabled by the admin.</b>")
             return
+        tx = get_extra_texts()
         if user_has_transfer_lock(user_id):
             m_lk = InlineKeyboardMarkup()
             if g.get("CHAT_LINK"):
                 m_lk.row(InlineKeyboardButton("💬 Contact Admin", url=g["CHAT_LINK"]))
-            send_bilingual(
-                user_id,
-                "🔒 <b>Transfer Locked:</b> Data transfer works only once. You cannot transfer forward or back.",
-                "🔒 <b>ट्रांसफर लॉक:</b> डेटा ट्रांसफर सिर्फ़ एक बार होता है। आप आगे या वापस ट्रांसफर नहीं कर सकते।",
-                reply_markup=m_lk if m_lk.keyboard else None,
-            )
+            send_clean(user_id, tx["transfer_locked"], reply_markup=m_lk if m_lk.keyboard else None)
             return
-        markup = InlineKeyboardMarkup().row(InlineKeyboardButton("➡️ Transfer Now", callback_data="tr_start_now"))
-        send_bilingual(
-            user_id,
-            "🔀 <b>Data Transfer Rules</b>\n• One-time transfer only (sender cannot transfer again).\n• Receiver gets it once and cannot transfer forward or back.\n• Transferred items move from your account to the new account.\n• Existing purchases on the other account stay safe.",
-            "🔀 <b>डेटा ट्रांसफर के नियम</b>\n• ट्रांसफर सिर्फ़ एक बार होगा (भेजने वाला दोबारा ट्रांसफर नहीं कर पाएगा)।\n• लेने वाला भी आगे या वापस ट्रांसफर नहीं कर पाएगा।\n• ट्रांसफर किया गया डेटा पुराने अकाउंट से हटकर नए अकाउंट में चला जाएगा।\n• दूसरे अकाउंट के पहले से खरीदे हुए कोर्सेज सुरक्षित रहेंगे।",
-            reply_markup=markup,
-        )
+        markup = InlineKeyboardMarkup().row(InlineKeyboardButton("🚀 Transfer Now", callback_data="tr_start_now"))
+        send_clean(user_id, tx["transfer_rules"], reply_markup=markup)
 
     def _kick_best_effort(channel_id, user_id):
         if channel_id is None:
@@ -5668,7 +5696,7 @@ def _init_extra_features(g):
             return False, "Transfer lock active"
         user_purchases = list(purchases_col.find({"user_id": from_uid}).sort("_id", 1))
         if not user_purchases:
-            return False, "No purchases found"
+            return False, "No purchases found to transfer"
 
         from_u = users_col.find_one({"user_id": from_uid}) or {}
         to_u = users_col.find_one({"user_id": to_uid}) or {}
@@ -5757,33 +5785,75 @@ def _init_extra_features(g):
         except Exception:
             pass
 
-        send_bilingual(from_uid, "✅ Data transfer successful.", "✅ डेटा ट्रांसफर सफल रहा।")
-        send_bilingual(
-            to_uid,
-            "✅ Data transfer successful. Tap Re-Join or send join requests to get auto-approved.",
-            "✅ डेटा ट्रांसफर सफल रहा। अब आप Re-Join या जॉइन रिक्वेस्ट भेजकर ऑटो-अप्रूव एक्सेस ले सकते हैं।",
-        )
+        tx = get_extra_texts()
+        send_clean(from_uid, tx["transfer_success_sender"])
+        send_clean(to_uid, tx["transfer_success_receiver"])
         return True, "OK"
 
-    _orig_get_menu_cfg = g["get_menu_cfg"]
-    def _new_get_menu_cfg():
-        btns = list(_orig_get_menu_cfg())
-        if is_rejoin_enabled() and not any(b.get("action") == "rejoin" for b in btns):
-            btns.append({"text": "🔄 Re-Join", "action": "rejoin", "value": ""})
-        if is_transfer_enabled() and not any(b.get("action") == "transfer_data" for b in btns):
-            btns.append({"text": "🔀 Transfer Data", "action": "transfer_data", "value": ""})
-        return [b for b in btns if not (b.get("action") == "rejoin" and not is_rejoin_enabled())
-                and not (b.get("action") == "transfer_data" and not is_transfer_enabled())]
-    g["get_menu_cfg"] = _new_get_menu_cfg
+    # सिर्फ़ 'My Orders' के नीचे Re-Join और Transfer Data के दो बटन जोड़ें
+    def _new_send_my_orders(user_id, first_name):
+        purchases = list(purchases_col.find({"user_id": user_id}).sort("_id", 1))
+        info_cache = {}
 
-    _orig_handle_menu_action = g["handle_menu_action"]
-    def _new_handle_menu_action(user_id, btn, first_name):
-        if btn.get("action") == "rejoin":
-            return start_rejoin_flow(user_id)
-        if btn.get("action") == "transfer_data":
-            return start_transfer_flow(user_id)
-        return _orig_handle_menu_action(user_id, btn, first_name)
-    g["handle_menu_action"] = _new_handle_menu_action
+        def label(cid):
+            if cid not in info_cache:
+                c = courses_col.find_one({"course_id": cid}, {"channel_name": 1, "title": 1, "channel_id": 1, "channel_ids": 1}) or {}
+                info_cache[cid] = channel_title_for(c) if c else cid
+            return info_cache[cid]
+
+        lines = ["📋 <b>MY ORDER LIST</b>", "━━━━━━━━━━━━━━", "",
+                 f"👤 <b>{esc_html(first_name or 'User')}</b>",
+                 f"🛍 Total purchases: <b>{len(purchases)}</b>", "",
+                 "💸 <b>My purchases :-</b>", ""]
+        if not purchases:
+            lines.append("You have no purchases yet.")
+        for i, p in enumerate(purchases[:20], 1):
+            cid = str(p.get("item_info", "")).split(" | ")[0]
+            lines += [f"<b>{i}. Order :-</b>",
+                      f"   📡 Channel : {esc_html(label(cid))}",
+                      f"   💰 Amount : ₹{esc_html(purchase_amount(p))}",
+                      f"   🗓️ Date : {esc_html(p.get('date', ''))}", ""]
+
+        last = {}
+        for e in member_events_col.find({"user_id": user_id}).sort("ts", 1):
+            last[e.get("course_id")] = e
+        left = sorted([e for e in last.values() if e.get("event") == "left"], key=lambda e: e.get("ts", 0), reverse=True)
+        if left:
+            lines += ["━━━━━━━━━━━━━━", "", "🕘 <b>Channel left</b>", ""]
+            for i, e in enumerate(left[:20], 1):
+                lines += [f"<b>{i}. Channel left :-</b>",
+                          f"   📡 Channel : {esc_html(label(e.get('course_id', '')))}",
+                          f"   🗓️ Date : {esc_html(e.get('date', ''))}", ""]
+
+        footer = get_footer_text()
+        if footer:
+            lines += [footer]
+
+        text = "\n".join(lines).rstrip()
+        if len(text) > 3900:
+            text = text[:3900] + "…"
+        chat_link = g.get("CHAT_LINK", "")
+        link = chat_link if str(chat_link).startswith(("http", "tg://")) else f"tg://user?id={g.get('ADMIN_ID')}"
+
+        markup = InlineKeyboardMarkup()
+        extra_row = []
+        if is_rejoin_enabled():
+            extra_row.append(InlineKeyboardButton("🔄 Re-Join", callback_data="start_rejoin_menu"))
+        if is_transfer_enabled():
+            extra_row.append(InlineKeyboardButton("🔀 Transfer Data", callback_data="start_transfer_menu"))
+        if extra_row:
+            markup.row(*extra_row)
+        markup.row(kbtn("💬 Contact Admin", url=link))
+
+        try:
+            orig_send_message(user_id, text, parse_mode="HTML", reply_markup=markup, disable_web_page_preview=True)
+        except Exception:
+            try:
+                orig_send_message(user_id, re.sub(r"<[^>]*>", "", text), reply_markup=markup, disable_web_page_preview=True)
+            except Exception:
+                pass
+
+    g["send_my_orders"] = _new_send_my_orders
 
     for h in bot.message_handlers:
         if "commands" in h.get("filters", {}) and "start" in (h["filters"]["commands"] or []):
@@ -5814,24 +5884,20 @@ def _init_extra_features(g):
         clean_u = _norm_uname(raw)
         t_uid = int(raw) if raw.isdigit() else None
         if not t_uid and not re.fullmatch(r"[A-Za-z0-9_]{3,64}", clean_u):
-            send_bilingual(uid, "❌ Please enter a valid <b>@username</b>.", "❌ कृपया सही <b>@username</b> भेजें।")
+            send_clean(uid, "❌ Please enter a valid <b>@username</b> (e.g. <code>@username</code>).")
             return
         if t_uid == uid or (clean_u and clean_u == _norm_uname(getattr(message.from_user, "username", ""))):
-            send_bilingual(uid, "❌ Cannot transfer to the same account.", "❌ उसी अकाउंट में ट्रांसफर नहीं कर सकते।")
+            send_clean(uid, "❌ You cannot transfer data to the same account.")
             return
         set_user_state(uid, "WAITING_TRANSFER_CONFIRM", order_id=clean_u, amount_key=str(t_uid or ""))
         threading.Timer(get_transfer_timeout_minutes() * 60, auto_erase_transfer, args=(uid,)).start()
         disp = f"@{clean_u}" if clean_u else str(t_uid)
+        tx = get_extra_texts()
         m = InlineKeyboardMarkup().row(
-            InlineKeyboardButton("✅ Yes", callback_data="tr_confirm_yes"),
+            InlineKeyboardButton("✅ Yes, Transfer", callback_data="tr_confirm_yes"),
             InlineKeyboardButton("❌ Cancel", callback_data="tr_confirm_no"),
         )
-        send_bilingual(
-            uid,
-            f"⚠️ <b>Are you sure?</b> Transfer your data to <b>{esc_html(disp)}</b>? This cannot be undone.",
-            f"⚠️ <b>क्या आप पक्का निश्चित हैं?</b> अपना डेटा <b>{esc_html(disp)}</b> में ट्रांसफर करें? यह वापस नहीं बदला जा सकेगा।",
-            reply_markup=m,
-        )
+        send_clean(uid, tx["transfer_confirm"].replace("{target}", esc_html(disp)), reply_markup=m)
 
     bot.message_handlers.insert(0, bot._build_handler_dict(
         _transfer_text_handler,
@@ -5839,7 +5905,7 @@ def _init_extra_features(g):
         func=lambda m: m.chat.type == "private" and not (m.text or "").startswith("/") and get_user_state(m.chat.id).get("step") == "WAITING_TRANSFER_USERNAME",
     ))
 
-    OUR_CBS = {"rejoin_check_now", "tr_start_now", "tr_confirm_yes", "tr_confirm_no"}
+    OUR_CBS = {"start_rejoin_menu", "start_transfer_menu", "rejoin_check_now", "tr_start_now", "tr_confirm_yes", "tr_confirm_no"}
     def _our_cb_handler(call):
         data = call.data or ""
         chat_id = call.message.chat.id
@@ -5848,7 +5914,12 @@ def _init_extra_features(g):
             bot.answer_callback_query(call.id)
         except Exception:
             pass
-        if data == "rejoin_check_now":
+        tx = get_extra_texts()
+        if data == "start_rejoin_menu":
+            start_rejoin_flow(uid)
+        elif data == "start_transfer_menu":
+            start_transfer_flow(uid)
+        elif data == "rejoin_check_now":
             threading.Thread(target=run_rejoin_check, args=(chat_id, uid), daemon=True).start()
         elif data.startswith("rj_do_"):
             cid, ch_s = data[6:].rsplit("_", 1)
@@ -5860,15 +5931,15 @@ def _init_extra_features(g):
             threading.Thread(target=handle_banned_req, args=(chat_id, uid, cid, ch_id), daemon=True).start()
         elif data == "tr_start_now":
             if not is_transfer_enabled() or user_has_transfer_lock(uid):
-                send_bilingual(uid, "🔒 Transfer unavailable.", "🔒 ट्रांसफर उपलब्ध नहीं है।")
+                send_clean(uid, tx["transfer_locked"])
                 return
             set_user_state(uid, "WAITING_TRANSFER_USERNAME")
             threading.Timer(get_transfer_timeout_minutes() * 60, auto_erase_transfer, args=(uid,)).start()
-            send_bilingual(uid, "✏️ Enter the target <b>@username</b>:", "✏️ जिस अकाउंट में ट्रांसफर करना है, उसका <b>@username</b> भेजें:")
+            send_clean(uid, tx["transfer_ask_user"])
         elif data == "tr_confirm_no":
             clear_user_state(uid)
             pending_transfers_col.delete_many({"from_user_id": uid, "status": "WAITING_TARGET_START"})
-            send_bilingual(uid, "❌ Transfer cancelled.", "❌ ट्रांसफर कैंसल कर दिया गया है।")
+            send_clean(uid, "❌ <b>Transfer cancelled.</b> No changes were made.")
         elif data == "tr_confirm_yes":
             st = get_user_state(uid)
             clean_u = (st or {}).get("order_id") or ""
@@ -5894,16 +5965,11 @@ def _init_extra_features(g):
                         bot_u = ""
                 tr_link = f"https://t.me/{bot_u}?start=tr_{uid}" if bot_u else ""
                 ml = InlineKeyboardMarkup().row(InlineKeyboardButton("🔗 Open Bot Link", url=tr_link)) if tr_link else None
-                send_bilingual(
-                    uid,
-                    f"🔗 Target account hasn't started the bot yet. Open this link from that account and press Start:\n<code>{esc_html(tr_link)}</code>",
-                    f"🔗 जिस अकाउंट में ट्रांसफर करना है, उसने बोट स्टार्ट नहीं किया है। उस अकाउंट से यह लिंक खोलकर Start करें:\n<code>{esc_html(tr_link)}</code>",
-                    reply_markup=ml,
-                )
+                send_clean(uid, tx["transfer_wait_start"].replace("{link}", esc_html(tr_link)), reply_markup=ml)
                 return
             ok, msg = execute_data_transfer(uid, t_uid, clean_u)
             if not ok:
-                send_bilingual(uid, f"⚠️ Transfer failed: {esc_html(msg)}", f"⚠️ ट्रांसफर नहीं हो सका: {esc_html(msg)}")
+                send_clean(uid, f"⚠️ <b>Transfer could not be completed:</b> {esc_html(msg)}")
 
     bot.callback_query_handlers.insert(0, bot._build_handler_dict(
         _our_cb_handler,
@@ -5938,15 +6004,11 @@ def _init_extra_features(g):
                         bot.decline_chat_join_request(chat_id, uid)
                     except Exception:
                         pass
+                    tx = get_extra_texts()
                     m_ex = InlineKeyboardMarkup()
                     if g.get("CHAT_LINK"):
                         m_ex.row(InlineKeyboardButton("💬 Contact Admin", url=g["CHAT_LINK"]))
-                    send_bilingual(
-                        uid,
-                        "⛔ You cannot re-join this channel again. Please contact the admin.",
-                        "⛔ आप इस चैनल को दोबारा जॉइन नहीं कर सकते। कृपया एडमिन से बात करें।",
-                        reply_markup=m_ex if m_ex.keyboard else None,
-                    )
+                    send_clean(uid, tx["rejoin_limit"], reply_markup=m_ex if m_ex.keyboard else None)
                     return
                 rejoin_usage_col.update_one(
                     {"user_id": uid, "channel_id": int(chat_id)},
@@ -5976,6 +6038,24 @@ def _init_extra_features(g):
         data["enable_data_transfer"] = bool(cfg.get("enable_data_transfer", True))
         return jsonify(data)
     app.view_functions["api_system_settings"] = _wrapped_sys_settings
+
+    @app.route("/dashboard/api/extra-texts", methods=["GET", "POST"])
+    @require_auth
+    def api_extra_texts():
+        if request.method == "POST":
+            d = request.json or {}
+            if d.get("reset"):
+                settings_col.delete_one({"_id": "extra_features_texts"})
+                invalidate_cache("extra_features_texts")
+                return jsonify({"status": "success"})
+            upd = {"updated_at": get_ist_time()}
+            for k in DEFAULT_EXTRA_TEXTS:
+                if k in d:
+                    upd[k] = str(d.get(k) or "")[:2000]
+            settings_col.update_one({"_id": "extra_features_texts"}, {"$set": upd}, upsert=True)
+            invalidate_cache("extra_features_texts")
+            return jsonify({"status": "success"})
+        return jsonify(get_extra_texts())
 
     @app.route("/dashboard/api/banned-requests")
     @require_auth
@@ -6020,10 +6100,9 @@ def _init_extra_features(g):
             }},
         )
         m = InlineKeyboardMarkup().row(InlineKeyboardButton(f"📢 Join · {new_name[:28]}", url=new_link))
-        send_bilingual(
+        send_clean(
             req["user_id"],
-            f"✅ A replacement channel (<b>{esc_html(new_name)}</b>) has been assigned for <b>{esc_html(req.get('channel_name',''))}</b>. Tap below to send join request.",
-            f"✅ आपके बैन चैनल <b>{esc_html(req.get('channel_name',''))}</b> के बदले नया चैनल (<b>{esc_html(new_name)}</b>) दे दिया गया है। नीचे बटन दबाकर जॉइन रिक्वेस्ट भेजें।",
+            f"🎉 <b>Replacement Channel Ready!</b>\n\n📺 <b>New Channel:</b> {esc_html(new_name)}\n🔄 <b>Replaced:</b> {esc_html(req.get('channel_name',''))}\n\nTap below to send a join request for instant approval! ⚡",
             reply_markup=m,
         )
         return jsonify({"status": "success"})
@@ -6031,13 +6110,13 @@ def _init_extra_features(g):
     html = g.get("DASHBOARD_HTML", "")
     html = html.replace(
         '["logs", "Channel logs", "check"]]],',
-        '["logs", "Channel logs", "check"], ["bannedreqs", "Banned requests", "check"]]],',
+        '["logs", "Channel logs", "check"], ["bannedreqs", "Banned requests", "check"], ["extratexts", "Re-Join & Transfer texts", "check"]]],',
         1,
     )
-    html = html.replace('logs: "Channel logs",', 'logs: "Channel logs", bannedreqs: "Banned requests",', 1)
-    html = html.replace('logs: "Channel join requests.",', 'logs: "Channel join requests.", bannedreqs: "Assign replacement channels for banned channels.",', 1)
-    html = html.replace('logs: () => `<div id="list"></div>`,', 'logs: () => `<div id="list"></div>`, bannedreqs: () => `<div id="list"></div>`,', 1)
-    html = html.replace('logs: () => api("/dashboard/api/channel-logs"),', 'logs: () => api("/dashboard/api/channel-logs"), bannedreqs: () => api("/dashboard/api/banned-requests"),', 1)
+    html = html.replace('logs: "Channel logs",', 'logs: "Channel logs", bannedreqs: "Banned requests", extratexts: "Re-Join & Transfer texts",', 1)
+    html = html.replace('logs: "Channel join requests.",', 'logs: "Channel join requests.", bannedreqs: "Assign replacement channels for banned channels.", extratexts: "Customize English messages for Re-Join and Data Transfer.",', 1)
+    html = html.replace('logs: () => `<div id="list"></div>`,', 'logs: () => `<div id="list"></div>`, bannedreqs: () => `<div id="list"></div>`, extratexts: () => `<div id="list"></div>`,', 1)
+    html = html.replace('logs: () => api("/dashboard/api/channel-logs"),', 'logs: () => api("/dashboard/api/channel-logs"), bannedreqs: () => api("/dashboard/api/banned-requests"), extratexts: () => api("/dashboard/api/extra-texts"),', 1)
     html = html.replace(
         'logs: list => {',
         '''bannedreqs: list => {
@@ -6047,6 +6126,26 @@ def _init_extra_features(g):
         ${x.assigned_channel_name ? `<div class="meta">Assigned: ${esc(x.assigned_channel_name)}</div>` : ""}</div>
       <div class="right"><span class="pill ${x.status === "WAITING" ? "warn" : "ok"}">${esc(x.status)}</span>
         ${x.status === "WAITING" ? `<div class="price-edit"><input class="price-in" placeholder="-100..." style="width:140px"><button class="btn primary sm" data-act="assign-banned" data-id="${esc(x.req_id)}">Assign</button></div>` : ""}</div></div>`).join("") : empty("No banned channel requests.");
+  },
+  extratexts: c => {
+    const f = (id, lbl, hint) => `<div class="field" style="margin-bottom:12px"><label>${esc(lbl)}</label><textarea id="et-${id}" style="min-height:85px">${esc(c[id] || "")}</textarea>${hint ? `<div class="hint">${esc(hint)}</div>` : ""}</div>`;
+    $("#list").innerHTML = `
+      <div class="card"><h3>Re-Join Messages</h3><p class="sub-h">HTML tags like &lt;b&gt; and emojis are supported.</p>
+        ${f("rejoin_intro", "Re-Join Intro Message")}
+        ${f("rejoin_ready", "Re-Join Link Ready", "Use {channel} for channel name")}
+        ${f("rejoin_limit", "Re-Join Limit Reached")}
+        ${f("rejoin_banned_req", "Banned Channel Request Confirmation", "Use {channel} for channel name")}</div>
+      <div class="card"><h3>Data Transfer Messages</h3><p class="sub-h">Shown to users during the transfer flow.</p>
+        ${f("transfer_rules", "Transfer Rules (Before Transfer Now)")}
+        ${f("transfer_locked", "Transfer Locked Message")}
+        ${f("transfer_ask_user", "Ask Target Username")}
+        ${f("transfer_confirm", "Confirmation Message (Are you sure?)", "Use {target} for @username")}
+        ${f("transfer_wait_start", "Target Not Started Bot (Link Message)", "Use {link} for bot link")}
+        ${f("transfer_success_sender", "Success Message (Sender)")}
+        ${f("transfer_success_receiver", "Success Message (Receiver)")}</div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap">
+        <button class="btn ghost" data-act="reset-extra-texts">Reset to default</button>
+        <button class="btn primary" data-act="save-extra-texts">Save texts</button></div>`;
   },
   logs: list => {''',
         1,
@@ -6058,6 +6157,19 @@ def _init_extra_features(g):
     if(!ch) return toast("Enter new Channel ID (-100...)", "err");
     await api(`/dashboard/api/banned-requests/${enc(el.dataset.id)}/assign`, {method: "POST", body: {channel_id: ch}});
     toast("Replacement channel assigned"); refresh();
+  },
+  "save-extra-texts": async () => {
+    const keys = ["rejoin_intro","rejoin_ready","rejoin_limit","rejoin_banned_req","transfer_rules","transfer_locked","transfer_ask_user","transfer_confirm","transfer_wait_start","transfer_success_sender","transfer_success_receiver"];
+    const body = {};
+    keys.forEach(k => { const el = document.getElementById("et-" + k); if(el) body[k] = el.value; });
+    await api("/dashboard/api/extra-texts", {method: "POST", body});
+    toast("Texts saved"); delete cache.extratexts; loadView(true);
+  },
+  "reset-extra-texts": async () => {
+    const ok = await confirmBox({title: "Reset to default texts?", text: "All Re-Join and Transfer messages will go back to default English.", okText: "Reset"});
+    if(!ok) return;
+    await api("/dashboard/api/extra-texts", {method: "POST", body: {reset: true}});
+    toast("Reset done"); delete cache.extratexts; loadView(true);
   },
   "del-admin": async el => {''',
         1,
