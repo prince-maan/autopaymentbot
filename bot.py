@@ -5380,8 +5380,8 @@ def _init_extra_features(g):
     except Exception:
         pass
 
-    # Bottom keyboard और /start में extra बटन नहीं दिखेंगे
-    g["BOTTOM_MENU_ON"] = False
+    # कीबोर्ड के नीचे आपके पुराने सारे बटन (My Orders, Live Pool आदि) चालू रहेंगे
+    g["BOTTOM_MENU_ON"] = True
 
     DEFAULT_EXTRA_TEXTS = {
         "rejoin_intro": (
@@ -6190,7 +6190,6 @@ def _init_extra_features(g):
     g["DASHBOARD_HTML"] = html
 
 _init_extra_features(globals())
-
 # ==========================================
 # 🔄 GLOBAL THREADS
 # ==========================================
