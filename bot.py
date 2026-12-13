@@ -38,6 +38,8 @@ from telebot.types import (
 # ==========================================
 # 🛑 BOOT SETTINGS (पहली बार सिर्फ़ Dashboard से भरें)
 # ==========================================
+# MongoDB link और Dashboard login एक छोटी फाइल में रहते हैं (आपके home folder में)।
+# इन्हें Dashboard के "Add Bot / Setup" में भरा जाता है। पुराने environment variables भी चलते हैं।
 BOOT_FILE = os.path.join(os.path.expanduser("~"), ".telegram_store_bot_boot.json")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 BOOT_DEFAULT_DB = "telegram_store_bot"
@@ -51,6 +53,7 @@ def load_boot():
         data = {}
 
     def pick(key, default=""):
+        # पहले boot file, फिर पुराना environment variable
         return str(data.get(key) or os.environ.get(key) or default).strip()
 
     return {
@@ -83,8 +86,10 @@ DASHBOARD_PASSWORD = BOOT["DASHBOARD_PASSWORD"]
 if DASHBOARD_PASSWORD == "changeme123":
     DASHBOARD_PASSWORD = ""
 
+# पहली setup के लिए 6-digit code (terminal में दिखता है), ताकि कोई अनजान व्यक्ति settings न बदल सके
 SETUP_CODE = "".join(secrets.choice("0123456789") for _ in range(6))
 
+# Dashboard से भरी जाने वाली bot settings (key -> default)
 BOT_CONFIG_KEYS = {
     "BOT_TOKEN": "",
     "ADMIN_ID": "",
@@ -112,6 +117,7 @@ if MONGO_URI:
         print(f"⚠️ MongoDB URL समझ नहीं आया: {e}")
 
 def load_bot_config(db=None):
+    """MongoDB की "bot_config" से settings पढ़ता है। Environment variables भी fallback हैं।"""
     cfg = {}
     for k, default in BOT_CONFIG_KEYS.items():
         cfg[k] = os.environ.get(k, default)
@@ -136,7 +142,6 @@ def _to_num(v, default):
 
 CFG = load_bot_config()
 BOT_TOKEN = CFG["BOT_TOKEN"].strip()
-BOT_USERNAME = ""
 ADMIN_ID = _to_int(CFG["ADMIN_ID"])
 DB_CHANNEL_ID = _to_int(CFG["DB_CHANNEL_ID"])
 UPI_ID = CFG["UPI_ID"].strip()
@@ -149,17 +154,19 @@ STALE_ORDER_SECONDS = int(_to_num(CFG["STALE_ORDER_HOURS"], 12) * 3600)
 SMS_POOL_TTL_HOURS = int(_to_num(CFG["SMS_POOL_TTL_HOURS"], 5))
 ORDER_TTL_HOURS = int(_to_num(CFG["ORDER_TTL_HOURS"], 48))
 
+# Bot तभी चलेगा जब ज़रूरी settings भरी हों। वरना सिर्फ़ Dashboard खुलेगा (Setup mode)।
 BOT_CONFIGURED = bool(MONGO_URI and DASHBOARD_PASSWORD and BOT_TOKEN and ADMIN_ID and DB_CHANNEL_ID and UPI_ID and SMS_HOOK_SECRET)
 
 bot = telebot.TeleBot(BOT_TOKEN or "1:SETUP", num_threads=20)
 
+# 🎨 BUTTON COLOUR (Telegram: green = success, red = danger, blue = primary; खाली = default grey)
 BTN_STYLES = {"": None, "default": None, "green": "success", "success": "success",
               "red": "danger", "danger": "danger", "blue": "primary", "primary": "primary"}
 
 class StyledButton(telebot.types.InlineKeyboardButton):
     def __init__(self, text, style=None, **kwargs):
         super().__init__(text, **kwargs)
-        self.style = None
+        self.style = None  # रंग फ़िलहाल बंद है; बटन हमेशा default रंग के होंगे
     def to_dict(self):
         d = super().to_dict()
         if self.style: d["style"] = self.style
@@ -169,6 +176,7 @@ def kbtn(text, url=None, callback_data=None, style=None):
     return StyledButton(text, style=style, url=url, callback_data=callback_data)
 
 def parse_btn_line(txt):
+    """'Text - URL' या 'Text - URL - red/green/blue' → (text, url, style)"""
     parts = [p.strip() for p in str(txt).split(" - ")]
     style = ""
     if len(parts) >= 3 and parts[-1].lower() in BTN_STYLES:
@@ -176,7 +184,6 @@ def parse_btn_line(txt):
     if len(parts) < 2 or not parts[0] or not parts[-1]:
         raise ValueError("format")
     return " - ".join(parts[:-1]), parts[-1], style
-
 IST = timezone(timedelta(hours=5, minutes=30))
 
 def get_ist_time():
@@ -185,6 +192,8 @@ def get_ist_time():
 # ==========================================
 # 👑 MULTI-ADMIN HELPERS
 # ==========================================
+# ENV वाला ADMIN_ID = Owner (हमेशा admin, डिलीट नहीं हो सकता)
+# बाकी admins MongoDB की "admins" collection में रहते हैं, जो Dashboard से add/remove होते हैं।
 _admin_cache = {"ids": set(), "ts": 0.0}
 _admin_lock = threading.Lock()
 
@@ -233,15 +242,11 @@ try:
     sms_pool_col = db["sms_pool"]
     offers_col = db["offers"]
     channel_logs_col = db["channel_logs"]
-    admins_col = db["admins"]
-    broadcasts_col = db["broadcasts"]
-    banned_col = db["banned_users"]
-    member_events_col = db["member_events"]
-    join_prompts_col = db["join_prompts"]
-    rejoin_usage_col = db["rejoin_usage"]
-    banned_requests_col = db["banned_channel_requests"]
-    pending_transfers_col = db["pending_transfers"]
-    transfer_logs_col = db["transfer_logs"]
+    admins_col = db["admins"]  # Dashboard से जोड़े गए extra admins
+    broadcasts_col = db["broadcasts"]  # Dashboard से भेजे गए broadcasts का रिकॉर्ड (हटाने के लिए)
+    banned_col = db["banned_users"]  # Ban list (Dashboard + bot panel)
+    member_events_col = db["member_events"]  # join / left events (chat_member updates)
+    join_prompts_col = db["join_prompts"]  # "Send request" message का रिकॉर्ड, request आने पर उसे हटाने के लिए
 
     try:
         sms_pool_col.create_index("created_at_dt", expireAfterSeconds=SMS_POOL_TTL_HOURS * 3600)
@@ -253,9 +258,6 @@ try:
         purchases_col.create_index("user_id")
         users_col.create_index("user_id")
         broadcasts_col.create_index("bid")
-        rejoin_usage_col.create_index([("user_id", 1), ("channel_id", 1)], unique=True)
-        banned_requests_col.create_index([("user_id", 1), ("channel_id", 1), ("course_id", 1)])
-        pending_transfers_col.create_index("expires_at_dt", expireAfterSeconds=0)
     except Exception:
         pass
     DB_READY = True
@@ -264,11 +266,11 @@ except Exception as e:
     print(f"❌ MongoDB Error: {e}")
     print("⚠️ Dashboard खुलेगा ताकि आप 'Add Bot / Setup' में MongoDB URL ठीक कर सकें।")
 
+# ==========================================
 BOT_CONFIGURED = BOT_CONFIGURED and DB_READY
 if not BOT_CONFIGURED:
     print("⚠️ Setup mode: Dashboard खोलें और 'Add Bot / Setup' में settings भरें।")
 
-# ==========================================
 # 🚀 SMART CACHE SYSTEM
 # ==========================================
 db_cache = {}
@@ -317,22 +319,10 @@ def invalidate_cache(key):
     with cache_lock: db_cache.pop(key, None)
 
 # ==========================================
-# ⚙️ FEATURE TOGGLES & MAINTENANCE SETTINGS
+# ⚙️ MAINTENANCE & AUTO-CLEAR SETTINGS
 # ==========================================
-def is_rejoin_enabled():
-    cfg = get_cached_setting("system_settings") or {}
-    return bool(cfg.get("enable_rejoin", True))
-
-def is_transfer_enabled():
-    cfg = get_cached_setting("system_settings") or {}
-    return bool(cfg.get("enable_data_transfer", True))
-
-def get_transfer_timeout_minutes():
-    cfg = get_cached_setting("system_settings") or {}
-    try: return max(2, int(cfg.get("transfer_timeout_minutes", 10)))
-    except (TypeError, ValueError): return 10
-
 def is_protected():
+    """Content protection (forward/save बंद) — Dashboard की Settings से ON/OFF होता है, restart नहीं चाहिए"""
     cfg = get_cached_setting("system_settings") or {}
     return bool(cfg.get("protect_content", False))
 
@@ -350,6 +340,7 @@ def get_cleanup_settings():
     }
 
 def schedule_course_auto_delete(chat_id, message_ids):
+    """Schedules deletion of course/file contents if timer is set in Dashboard"""
     if not message_ids: return
     cfg = get_cached_setting("system_settings") or {}
     mins = int(cfg.get("course_timer_minutes", 0))
@@ -422,9 +413,9 @@ def register_activity(chat_id, message_id=None, msg_type="general"):
             user_inactivity_timers[chat_id] = new_timer
             new_timer.start()
 
-CARRIER_TEXT = "."
 _raw_send_message = bot.send_message
 def orig_send_message(chat_id, text, *args, **kwargs):
+    """खाली (अदृश्य) मैसेज Telegram रद्द करे तो "…" से दोबारा भेजता है, ताकि बॉट कभी न रुके"""
     try: return _raw_send_message(chat_id, text, *args, **kwargs)
     except Exception:
         if text == CARRIER_TEXT: return _raw_send_message(chat_id, "…", *args, **kwargs)
@@ -464,18 +455,6 @@ def tracked_send_document(chat_id, *args, **kwargs):
 bot.send_document = tracked_send_document
 bot.send_media_group = orig_send_media_group
 
-def send_bilingual(chat_id, en_text, hi_text, reply_markup=None, msg_type="general", protect=False):
-    """English और Hindi के दो अलग-अलग मैसेज भेजता है ताकि यूज़र को पढ़ने में आसानी हो।"""
-    m1 = None
-    try:
-        m1 = bot.send_message(chat_id, en_text, parse_mode="HTML", protect_content=protect, msg_type=msg_type)
-    except Exception:
-        m1 = bot.send_message(chat_id, re.sub(r"<[^>]*>", "", en_text), protect_content=protect, msg_type=msg_type)
-    try:
-        return bot.send_message(chat_id, hi_text, reply_markup=reply_markup, parse_mode="HTML", protect_content=protect, msg_type=msg_type)
-    except Exception:
-        return bot.send_message(chat_id, re.sub(r"<[^>]*>", "", hi_text), reply_markup=reply_markup, protect_content=protect, msg_type=msg_type)
-
 # ==========================================
 # 📸 QR CODE & CUSTOM FRAME GENERATOR
 # ==========================================
@@ -501,6 +480,7 @@ def _load_amount_font(size):
             try: return ImageFont.truetype(path, size)
             except Exception: pass
     try:
+        import urllib.request
         target = os.path.join(BASE_DIR, "Roboto-Bold.ttf")
         urllib.request.urlretrieve("https://github.com/google/fonts/raw/main/ofl/roboto/Roboto-Bold.ttf", target)
         return ImageFont.truetype(target, size)
@@ -605,20 +585,24 @@ def clear_user_state(user_id):
     threading.Thread(target=_bg, daemon=True).start()
 
 alloc_lock = threading.Lock()
-reserved_now = {}
+reserved_now = {}  # amount -> समय; order बनने की प्रक्रिया में चल रहे amounts (race से बचाव)
 ALLOC_RESERVE_SECONDS = 900
 
 def first_exact_enabled():
+    """ON हो तो पहला order ठीक base amount (जैसे 100.00) पर बनता है, बाद वाले 100.01, 100.02 ..."""
     cfg = get_cached_setting("system_settings") or {}
     return bool(cfg.get("first_exact_amount", False))
 
 def get_order_hold_seconds():
+    """Expired/pending order का amount कितने समय तक late SMS के लिए बुक रहेगा.
+    Dashboard > Settings > 'Order amount hold' से बदला जाता है. Default 12 घंटे."""
     cfg = get_cached_setting("system_settings") or {}
     try: hrs = float(cfg.get("order_hold_hours", 12))
     except (TypeError, ValueError): hrs = 12.0
     return max(1.0, hrs) * 3600
 
 def _taken_amounts(base_clean, include_exact=False):
+    """उस base (जैसे 50) के 50.01 से 50.99 तक में कौन से amounts बुक हैं"""
     cands = ([f"{base_clean:.2f}"] if include_exact else []) + [f"{base_clean + p / 100:.2f}" for p in range(1, 100)]
     taken = set()
     now = time.time()
@@ -627,14 +611,18 @@ def _taken_amounts(base_clean, include_exact=False):
     for k, ts in list(reserved_now.items()):
         if now - ts < ALLOC_RESERVE_SECONDS: taken.add(k)
         else: reserved_now.pop(k, None)
+    # वही orders जो webhook अभी भी match कर सकता है: PENDING, या hold समय के अंदर EXPIRED
     cutoff = now - get_order_hold_seconds()
     for o in orders_col.find({"amount": {"$in": cands}, "status": {"$in": ["PENDING", "EXPIRED"]}, "created_at": {"$gte": cutoff}}, {"amount": 1}):
         taken.add(o.get("amount"))
+    # SMS pool में बिना match के पड़े SMS: उन amounts पर नया order नहीं देंगे, वरना पुराना SMS गलत match हो जाएगा
     for sm in sms_pool_col.find({"amount": {"$in": cands}, "status": "UNUSED"}, {"amount": 1}):
         taken.add(sm.get("amount"))
     return cands, taken
 
 def generate_unique_amount(base_amount):
+    """सबसे छोटा खाली paise वाला amount देता है (जैसे 50.10). पेमेंट approve/cancel होते ही वो amount फिर से खाली हो जाता है.
+    सारे 99 बुक हों तो None लौटता है."""
     base_clean = int(float(base_amount))
     cands, taken = _taken_amounts(base_clean, include_exact=first_exact_enabled())
     for c in cands:
@@ -643,6 +631,9 @@ def generate_unique_amount(base_amount):
             return c
     return None
 
+# ==========================================
+# 🎟 DYNAMIC PRICE & OFFER VALIDATION
+# ==========================================
 # ==========================================
 # 🚫 BAN LIST (Dashboard + bot panel)
 # ==========================================
@@ -653,6 +644,7 @@ def _norm_uname(u):
     return str(u or "").strip().lstrip("@").lower()
 
 def parse_ban_target(raw):
+    """'123456' → ('id', 123456); '@name' या 'name' → ('name', 'name'); गलत हो तो (None, None)"""
     t = str(raw or "").strip()
     if t.isdigit(): return "id", int(t)
     n = _norm_uname(t)
@@ -684,7 +676,7 @@ def _ban_index(force=False):
             if b.get("username"): names[_norm_uname(b["username"])] = until
         BAN_CACHE.update({"ts": now, "ids": ids, "names": names})
     except Exception:
-        pass
+        pass  # DB अभी नहीं है: पुराना cache ही चलेगा
     return BAN_CACHE
 
 def is_banned(user_id=None, username=None):
@@ -699,6 +691,7 @@ def is_banned(user_id=None, username=None):
     return False
 
 def set_ban(target_raw, hours=None, reason=""):
+    """hours=None मतलब permanent; वरना इतने घंटे तक ban"""
     kind, val = parse_ban_target(target_raw)
     if not kind: raise ValueError("User ID (सिर्फ़ numbers) या @username डालें")
     uid, uname = _resolve_user(kind, val)
@@ -843,55 +836,33 @@ def expire_qr(chat_id, message_id, course_id, amount_key, order_id):
 # ==========================================
 # 📱 BOTTOM MENU + MY ORDERS + LIVE FEED
 # ==========================================
+# बटन वाले मैसेज के लिए छोटा टेक्स्ट (खाली टेक्स्ट Telegram रद्द करता है)
+CARRIER_TEXT = "."  # Telegram खाली/अदृश्य टेक्स्ट नहीं मानता, इसलिए एक बिंदु
 def send_carrier(chat_id, **kwargs):
     try: return bot.send_message(chat_id, CARRIER_TEXT, **kwargs)
     except Exception:
         return bot.send_message(chat_id, "…", **kwargs)
-
-MENU_DEFAULT = [
-    {"text": "📦 My Orders", "action": "my_orders", "value": ""},
-    {"text": "🔄 Re-Join", "action": "rejoin", "value": ""},
-    {"text": "🔀 Transfer Data", "action": "transfer_data", "value": ""},
-]
+MENU_DEFAULT = [{"text": "📦 My Orders", "action": "my_orders", "value": ""}]
 
 def esc_html(s):
     return str(s if s is not None else "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 def get_menu_cfg():
     saved = get_cached_setting("menu_cfg") or {}
-    btns = saved.get("buttons") if isinstance(saved.get("buttons"), list) else list(MENU_DEFAULT)
+    btns = saved.get("buttons") if isinstance(saved.get("buttons"), list) else MENU_DEFAULT
     btns = [b for b in btns if b.get("text")]
     if not saved.get("my_orders_removed") and not any(b.get("action") == "my_orders" for b in btns):
         btns = [dict(MENU_DEFAULT[0])] + btns
-    if not saved.get("rejoin_removed") and not any(b.get("action") == "rejoin" for b in btns):
-        btns.append(dict(MENU_DEFAULT[1]))
-    if not saved.get("transfer_removed") and not any(b.get("action") == "transfer_data" for b in btns):
-        btns.append(dict(MENU_DEFAULT[2]))
-    filtered = []
-    for b in btns:
-        act = b.get("action")
-        if act == "rejoin" and not is_rejoin_enabled():
-            continue
-        if act == "transfer_data" and not is_transfer_enabled():
-            continue
-        filtered.append(b)
-    return filtered
+    return btns
 
 def save_menu_buttons(buttons):
+    """Saves the full bottom-menu list. Remembers if the owner removed My Orders on purpose."""
     removed = not any(b.get("action") == "my_orders" for b in buttons)
-    rejoin_removed = not any(b.get("action") == "rejoin" for b in buttons)
-    transfer_removed = not any(b.get("action") == "transfer_data" for b in buttons)
     settings_col.update_one({"_id": "menu_cfg"},
-        {"$set": {
-            "buttons": buttons,
-            "my_orders_removed": removed,
-            "rejoin_removed": rejoin_removed,
-            "transfer_removed": transfer_removed,
-            "updated_at": get_ist_time()
-        }}, upsert=True)
+        {"$set": {"buttons": buttons, "my_orders_removed": removed, "updated_at": get_ist_time()}}, upsert=True)
     invalidate_cache("menu_cfg")
 
-BOTTOM_MENU_ON = True
+BOTTOM_MENU_ON = False  # नीचे का बड़ा मेन्यू बंद; उसके बटन /start मैसेज के बटनों में हैं
 
 def menu_markup():
     if not BOTTOM_MENU_ON: return None
@@ -912,10 +883,6 @@ def handle_menu_action(user_id, btn, first_name):
     act = btn.get("action")
     if act == "my_orders":
         send_my_orders(user_id, first_name)
-    elif act == "rejoin":
-        start_rejoin_flow(user_id)
-    elif act == "transfer_data":
-        start_transfer_flow(user_id)
     elif act == "link" and str(btn.get("value", "")).startswith("http"):
         m = InlineKeyboardMarkup().row(kbtn(btn["text"], url=btn["value"]))
         orig_send_message(user_id, CARRIER_TEXT, reply_markup=m)
@@ -932,6 +899,7 @@ def handle_menu_action(user_id, btn, first_name):
 CHAT_TITLE_CACHE = {}
 
 def channel_title_for(course):
+    """Channel का असली नाम: पहले channel_name, नहीं तो Telegram से चैनल का title, फिर pack का title"""
     name = (course or {}).get("channel_name")
     if name: return name
     ids = (course or {}).get("channel_ids") or []
@@ -970,6 +938,7 @@ def send_my_orders(user_id, first_name):
                   f"   💰 Amount : ₹{esc_html(purchase_amount(p))}",
                   f"   🗓️ Date : {esc_html(p.get('date', ''))}", ""]
 
+    # Left section: सिर्फ़ उन channels का, जिनसे यूज़र अभी बाहर है (latest event = left)
     last = {}
     for e in member_events_col.find({"user_id": user_id}).sort("ts", 1):
         last[e.get("course_id")] = e
@@ -1004,10 +973,8 @@ def purchase_amount(p):
     m = re.search(r"Rate: ₹([\d.]+)", str(p.get("item_info", "")))
     return m.group(1) if m else ""
 
-def _strip_html(text):
-    return re.sub(r"<[^>]*>", "", str(text or ""))
-
 def feed_display_name(raw, uid):
+    """Feed में सिर्फ़ नाम: @username और (ID) हटाकर. नाम न मिले तो 'Customer N' (N स्थिर रहता है)"""
     cleaned = re.sub(r"\(\s*\d*\s*\)", "", re.sub(r"@\w*", "", _strip_html(raw or ""))).strip()
     if cleaned and cleaned.lower() != "user": return cleaned
     try:
@@ -1017,12 +984,20 @@ def feed_display_name(raw, uid):
         n = 0
     return f"Customer {n or ''}".strip()
 
+def feed_safe_text(value, limit=60):
+    """Feed में कोई लिंक, tg:// link या सीक्रेट ब्लॉक (🔹 ...) नहीं जाना चाहिए"""
+    t = re.sub(r"(https?://|tg://|t\.me/|telegram\.me/)\S*", "", str(value or ""), flags=re.I)
+    t = re.sub(r"🔹.*", "", t, flags=re.S)
+    t = re.sub(r"\s+", " ", t).strip(" -:·")
+    return t[:limit] or "Channel"
+
 def post_live_feed(name, amount, channel_label, link=""):
+    """सिर्फ़: ग्राहक का नाम, PAYMENT DONE, चैनल का नाम, और उस कोर्स का link. कोई बटन या 'View' नहीं."""
     cfg = get_live_cfg()
     if not cfg["enabled"] or not cfg["channel_id"]: return False
-    text = (f"🔥 <b>Customer : {esc_html(name)}</b> 🔥\n\n"
+    text = (f"🔥 <b>Customer : {esc_html(feed_safe_text(name, 40))}</b> 🔥\n\n"
             f"✅ <b>PAYMENT DONE · ₹{esc_html(amount)}</b>\n\n"
-            f"📺 Channel: <b>{esc_html(channel_label)}</b> - Added")
+            f"📺 Channel: <b>{esc_html(feed_safe_text(channel_label))}</b> - Added")
     markup = None
     if cfg["share_link"].startswith("http"):
         markup = InlineKeyboardMarkup().row(kbtn(cfg["share_text"] or "Join Now", url=cfg["share_link"]))
@@ -1049,6 +1024,7 @@ def live_job_snapshot():
     return j
 
 def backfill_live_feed():
+    """पुरानी purchases को feed में एक-एक करके भेजो. हर भेजने के बाद progress अपडेट होती है, और stop हो सकता है."""
     status, msg = "done", ""
     try:
         for p in purchases_col.find({"feed_posted": {"$ne": True}}).sort("_id", 1):
@@ -1065,7 +1041,7 @@ def backfill_live_feed():
             if ok: purchases_col.update_one({"_id": p["_id"]}, {"$set": {"feed_posted": True}})
             with LIVE_JOB_LOCK:
                 LIVE_JOB["done" if ok else "failed"] += 1
-            time.sleep(3.2)
+            time.sleep(3.2)  # Telegram: एक channel में लगभग 20 messages प्रति मिनट
     except Exception as e:
         status, msg = "error", str(e)[:200]
         print(f"⚠️ live feed job error: {e}", flush=True)
@@ -1076,6 +1052,7 @@ def backfill_live_feed():
         invalidate_cache("live_feed_cfg")
 
 def start_backfill_job():
+    """एक समय में एक ही job. चालू हो तो False"""
     with LIVE_JOB_LOCK:
         if LIVE_JOB["status"] in ("running", "stopping"): return False
         total = purchases_col.count_documents({"feed_posted": {"$ne": True}})
@@ -1094,6 +1071,8 @@ SUCC_DEFAULTS = {
 }
 
 def get_success_cfg():
+    """Post-purchase message की settings (Dashboard > Post-purchase message, या bot panel से).
+    जो field सेट नहीं है उसका default रहता है."""
     saved = get_cached_setting("success_msg_cfg") or {}
     cfg = json.loads(json.dumps(SUCC_DEFAULTS))
     for k in ("header", "body", "received_text"):
@@ -1118,6 +1097,8 @@ def extract_invite_link(secret_text):
     return m.group(0) if m else ""
 
 def course_join_pairs(course):
+    """Pack के हर चैनल का (chat_id, नाम, invite link). Multi-channel pack में secret_text में
+    '🔹 नाम:' + link की लाइनें होती हैं, और channel_ids उसी क्रम में होती हैं।"""
     secret = str((course or {}).get("secret_text", "") or "")
     chan_ids = list((course or {}).get("channel_ids") or [])
     if not chan_ids and (course or {}).get("channel_id"): chan_ids = [course.get("channel_id")]
@@ -1125,8 +1106,7 @@ def course_join_pairs(course):
     if not found:
         url = extract_invite_link(secret)
         if not url: return []
-        return [{"chat_id": int(chan_ids[0]) if chan_ids and chan_ids[0] is not None else None,
-                 "name": (course or {}).get("channel_name") or "Channel", "url": url}]
+        return [{"chat_id": chan_ids[0] if chan_ids else None, "name": (course or {}).get("channel_name") or "Channel", "url": url}]
     out = []
     for i, (name, url) in enumerate(found):
         cid = chan_ids[i] if i < len(chan_ids) else None
@@ -1134,6 +1114,7 @@ def course_join_pairs(course):
     return out
 
 def send_html_safe(chat_id, text, markup=None, protect=False):
+    """HTML भेजने की कोशिश; अगर HTML गलत हो तो बिना tags के plain text भेजो (customer को कुछ न कुछ ज़रूर मिले)"""
     try:
         return bot.send_message(chat_id, text, reply_markup=markup, parse_mode="HTML", protect_content=protect, msg_type="purchase")
     except Exception as e:
@@ -1142,6 +1123,7 @@ def send_html_safe(chat_id, text, markup=None, protect=False):
         return bot.send_message(chat_id, plain, reply_markup=markup, protect_content=protect, msg_type="purchase")
 
 def send_request_received(user_id, link, name=None):
+    """Join request उठने के बाद: 'request received' मैसेज + channel का बटन"""
     scfg = get_success_cfg()
     rb = scfg["received_btn"]
     markup = InlineKeyboardMarkup()
@@ -1187,6 +1169,7 @@ def deliver_course_to_buyer(order, sms_text=None, is_manual=False):
     join_link = pairs[0]["url"] if pairs else ""
     is_multi = len(pairs) > 1
     if is_channel:
+        # Channel pack: secret link text में नहीं दिखता, सिर्फ़ बटन में जाता है
         final_text = scfg["header"]
         if scfg["between"]: final_text += f"\n\n{scfg['between']}"
         if scfg["body"]: final_text += f"\n\n{scfg['body']}"
@@ -1236,553 +1219,10 @@ def deliver_course_to_buyer(order, sms_text=None, is_manual=False):
         except Exception: pass
 
 # ==========================================
-# 🔄 RE-JOIN & BANNED CHANNEL REPLACEMENT HELPERS
-# ==========================================
-def is_channel_banned_or_dead(channel_id):
-    """चेक करता है कि चैनल/ग्रुप अभी भी accessible है या बैन/डिलीट हो चुका है।"""
-    if channel_id is None:
-        return True
-    try:
-        cid = int(channel_id)
-        chat_info = bot.get_chat(cid)
-        if not chat_info:
-            return True
-        return False
-    except Exception as e:
-        err = str(e).lower()
-        if any(k in err for k in ("chat not found", "channel private", "kicked", "banned", "forbidden", "deactivated", "migrated", "invalid")):
-            return True
-        return True
-
-def get_or_create_join_link(channel_id, fallback_url=""):
-    if channel_id is not None:
-        try:
-            inv = bot.create_chat_invite_link(int(channel_id), creates_join_request=True)
-            if inv and inv.invite_link:
-                return inv.invite_link
-        except Exception:
-            pass
-    return fallback_url
-
-def _user_purchased_course_ids(user_id):
-    cids = []
-    seen = set()
-    for p in purchases_col.find({"user_id": user_id}).sort("_id", 1):
-        cid = str(p.get("item_info", "")).split(" | ")[0].strip()
-        if cid and cid not in seen:
-            seen.add(cid)
-            cids.append(cid)
-    return cids
-
-def _latest_channel_event(user_id, course_id, channel_id):
-    q = {"user_id": user_id, "course_id": course_id}
-    if channel_id is not None:
-        q["chat_id"] = int(channel_id)
-    ev = member_events_col.find_one(q, sort=[("ts", -1), ("_id", -1)])
-    return ev
-
-def _has_used_rejoin(user_id, channel_id):
-    if channel_id is None:
-        return False
-    return bool(rejoin_usage_col.find_one({"user_id": user_id, "channel_id": int(channel_id), "used": True}))
-
-def inspect_user_channels(user_id):
-    """हर खरीदे हुए चैनल की स्थिति जांचता है: joined, left_eligible, left_exhausted, banned।"""
-    cids = _user_purchased_course_ids(user_id)
-    joined_list = []
-    left_eligible = []
-    left_exhausted = []
-    banned_list = []
-    seen_pairs = set()
-
-    for cid in cids:
-        course = get_cached_course(cid)
-        if not course:
-            continue
-        pairs = course_join_pairs(course)
-        if not pairs and (course.get("channel_id") or course.get("channel_ids")):
-            raw_ids = course.get("channel_ids") or ([course.get("channel_id")] if course.get("channel_id") else [])
-            for raw_id in raw_ids:
-                pairs.append({"chat_id": int(raw_id), "name": course.get("channel_name") or course.get("title") or cid, "url": extract_invite_link(course.get("secret_text", ""))})
-
-        for pr in pairs:
-            ch_id = pr.get("chat_id")
-            key = (cid, ch_id)
-            if key in seen_pairs:
-                continue
-            seen_pairs.add(key)
-
-            ch_name = pr.get("name") or channel_title_for(course)
-            dead = is_channel_banned_or_dead(ch_id)
-            last_ev = _latest_channel_event(user_id, cid, ch_id)
-            last_ev_type = (last_ev or {}).get("event")
-
-            if dead:
-                banned_list.append({
-                    "course_id": cid,
-                    "channel_id": ch_id,
-                    "channel_name": ch_name,
-                    "url": pr.get("url", ""),
-                })
-            elif last_ev_type == "left":
-                if _has_used_rejoin(user_id, ch_id):
-                    left_exhausted.append({
-                        "course_id": cid,
-                        "channel_id": ch_id,
-                        "channel_name": ch_name,
-                        "url": pr.get("url", ""),
-                    })
-                else:
-                    left_eligible.append({
-                        "course_id": cid,
-                        "channel_id": ch_id,
-                        "channel_name": ch_name,
-                        "url": pr.get("url", ""),
-                    })
-            else:
-                joined_list.append({
-                    "course_id": cid,
-                    "channel_id": ch_id,
-                    "channel_name": ch_name,
-                })
-
-    return {
-        "joined": joined_list,
-        "left_eligible": left_eligible,
-        "left_exhausted": left_exhausted,
-        "banned": banned_list,
-    }
-
-def start_rejoin_flow(user_id):
-    if not is_rejoin_enabled():
-        send_bilingual(
-            user_id,
-            "⚠️ Re-Join feature is currently disabled by admin.",
-            "⚠️ री-जॉइन फीचर अभी एडमिन द्वारा बंद किया गया है।",
-            msg_type="general"
-        )
-        return
-
-    markup = InlineKeyboardMarkup().row(
-        InlineKeyboardButton("🔄 Re-Join Now", callback_data="rejoin_check_now")
-    )
-    send_bilingual(
-        user_id,
-        "Tap <b>Re-Join Now</b> below. We will check your channels and show which ones you left or if any channel is banned.",
-        "नीचे <b>Re-Join Now</b> दबाएं। हम आपके चैनल्स चेक करेंगे और बताएंगे कि आप किससे लेफ्ट हुए हैं या कौन-सा चैनल बैन है।",
-        reply_markup=markup,
-        msg_type="general"
-    )
-
-def run_rejoin_check_and_popup(chat_id, user_id):
-    wait_msg = None
-    try:
-        wait_msg = send_bilingual(
-            chat_id,
-            "⏳ Checking your channels... Please wait.",
-            "⏳ आपके चैनल्स चेक हो रहे हैं... कृपया प्रतीक्षा करें।",
-            msg_type="general"
-        )
-    except Exception:
-        pass
-
-    time.sleep(1.2)
-    info = inspect_user_channels(user_id)
-
-    if wait_msg:
-        try: bot.delete_message(chat_id, wait_msg.message_id)
-        except Exception: pass
-
-    lines_en = ["📋 <b>Channel Status Check</b>\n"]
-    lines_hi = ["📋 <b>चैनल स्थिति जांच</b>\n"]
-
-    if info["joined"]:
-        lines_en.append("✅ <b>Joined / Active:</b> " + ", ".join(esc_html(x["channel_name"]) for x in info["joined"]))
-        lines_hi.append("✅ <b>अभी जॉइन हैं:</b> " + ", ".join(esc_html(x["channel_name"]) for x in info["joined"]))
-
-    if info["left_eligible"]:
-        lines_en.append("🔄 <b>Left (1-Time Re-Join Available):</b> " + ", ".join(esc_html(x["channel_name"]) for x in info["left_eligible"]))
-        lines_hi.append("🔄 <b>लेफ्ट हुए (1 बार री-जॉइन उपलब्ध):</b> " + ", ".join(esc_html(x["channel_name"]) for x in info["left_eligible"]))
-
-    if info["left_exhausted"]:
-        lines_en.append("⛔ <b>Left (Re-Join Limit Reached):</b> " + ", ".join(esc_html(x["channel_name"]) for x in info["left_exhausted"]))
-        lines_hi.append("⛔ <b>लेफ्ट हुए (री-जॉइन सीमा समाप्त):</b> " + ", ".join(esc_html(x["channel_name"]) for x in info["left_exhausted"]))
-
-    if info["banned"]:
-        lines_en.append("🚫 <b>Banned / Closed:</b> " + ", ".join(esc_html(x["channel_name"]) for x in info["banned"]))
-        lines_hi.append("🚫 <b>बैन / बंद चैनल:</b> " + ", ".join(esc_html(x["channel_name"]) for x in info["banned"]))
-
-    if not (info["joined"] or info["left_eligible"] or info["left_exhausted"] or info["banned"]):
-        lines_en.append("ℹ️ No purchased channels found for your account.")
-        lines_hi.append("ℹ️ आपके अकाउंट पर कोई खरीदा हुआ चैनल नहीं मिला।")
-
-    markup = InlineKeyboardMarkup()
-    for idx, item in enumerate(info["left_eligible"][:8]):
-        markup.row(InlineKeyboardButton(f"🔄 Re-Join · {item['channel_name'][:32]}", callback_data=f"rj_do_{item['course_id']}_{item['channel_id'] or 0}"))
-
-    for item in info["banned"][:8]:
-        markup.row(InlineKeyboardButton(f"📩 Request · {item['channel_name'][:32]}", callback_data=f"rj_req_{item['course_id']}_{item['channel_id'] or 0}"))
-
-    send_bilingual(
-        chat_id,
-        "\n".join(lines_en),
-        "\n".join(lines_hi),
-        reply_markup=markup if markup.keyboard else None,
-        msg_type="general"
-    )
-
-    if info["left_exhausted"] and not info["left_eligible"]:
-        m_ex = InlineKeyboardMarkup()
-        if CHAT_LINK:
-            m_ex.row(InlineKeyboardButton("💬 Contact Admin", url=CHAT_LINK))
-        send_bilingual(
-            chat_id,
-            "⛔ You cannot re-join this channel again. Please contact the admin.",
-            "⛔ आप इस चैनल को दोबारा जॉइन नहीं कर सकते। कृपया एडमिन से बात करें।",
-            reply_markup=m_ex if m_ex.keyboard else None,
-            msg_type="general"
-        )
-
-def handle_rejoin_now_callback(chat_id, user_id, course_id, channel_id):
-    if not is_rejoin_enabled():
-        send_bilingual(chat_id, "⚠️ Re-Join is disabled.", "⚠️ री-जॉइन बंद है।", msg_type="general")
-        return
-
-    purchase = purchases_col.find_one({"user_id": user_id, "item_info": {"$regex": re.escape(course_id)}})
-    if not purchase:
-        send_bilingual(chat_id, "❌ Purchase record not found.", "❌ खरीदी का रिकॉर्ड नहीं मिला।", msg_type="general")
-        return
-
-    if is_channel_banned_or_dead(channel_id):
-        handle_banned_channel_request(chat_id, user_id, course_id, channel_id)
-        return
-
-    if _has_used_rejoin(user_id, channel_id):
-        m_ex = InlineKeyboardMarkup()
-        if CHAT_LINK:
-            m_ex.row(InlineKeyboardButton("💬 Contact Admin", url=CHAT_LINK))
-        send_bilingual(
-            chat_id,
-            "⛔ You cannot re-join this channel again. Please contact the admin.",
-            "⛔ आप इस चैनल को दोबारा जॉइन नहीं कर सकते। कृपया एडमिन से बात करें।",
-            reply_markup=m_ex if m_ex.keyboard else None,
-            msg_type="general"
-        )
-        return
-
-    course = get_cached_course(course_id) or {}
-    ch_name = channel_title_for(course)
-    fallback_url = ""
-    for p in course_join_pairs(course):
-        if p.get("chat_id") == channel_id and p.get("url"):
-            fallback_url = p["url"]
-            break
-    if not fallback_url:
-        fallback_url = extract_invite_link(course.get("secret_text", ""))
-
-    link = get_or_create_join_link(channel_id, fallback_url)
-    markup = InlineKeyboardMarkup()
-    if link:
-        markup.row(InlineKeyboardButton(f"📢 Send Join Request · {ch_name[:28]}", url=link))
-
-    send_bilingual(
-        chat_id,
-        f"🔄 <b>Re-Join Ready ({esc_html(ch_name)})</b>\nTap the button below and send join request. You will be auto-approved once.",
-        f"🔄 <b>री-जॉइन तैयार ({esc_html(ch_name)})</b>\nनीचे बटन दबाकर जॉइन रिक्वेस्ट भेजें। रिक्वेस्ट भेजते ही ऑटो-अप्रूव हो जाएगा।",
-        reply_markup=markup if markup.keyboard else None,
-        msg_type="general"
-    )
-
-def handle_banned_channel_request(chat_id, user_id, course_id, channel_id):
-    course = get_cached_course(course_id) or {}
-    ch_name = channel_title_for(course)
-    u_rec = users_col.find_one({"user_id": user_id}) or {}
-    uname = u_rec.get("username") or ""
-
-    existing = banned_requests_col.find_one({
-        "user_id": user_id,
-        "course_id": course_id,
-        "channel_id": channel_id,
-        "status": "WAITING"
-    })
-
-    if existing:
-        send_bilingual(
-            chat_id,
-            f"ℹ️ Your request for <b>{esc_html(ch_name)}</b> is already in the waiting list.",
-            f"ℹ️ <b>{esc_html(ch_name)}</b> के लिए आपकी रिक्वेस्ट पहले से वेटिंग लिस्ट में मौजूद है।",
-            msg_type="general"
-        )
-        return
-
-    req_id = "req_" + str(uuid.uuid4())[:6]
-    now_str = get_ist_time()
-    doc = {
-        "req_id": req_id,
-        "user_id": user_id,
-        "username": uname,
-        "course_id": course_id,
-        "channel_id": channel_id,
-        "channel_name": ch_name,
-        "status": "WAITING",
-        "created_at": now_str,
-        "created_ts": time.time(),
-    }
-    banned_requests_col.insert_one(doc)
-
-    channel_logs_col.insert_one({
-        "user_id": user_id,
-        "first_name": uname or f"User ({user_id})",
-        "username": uname or "None",
-        "course_id": course_id,
-        "channel_name": ch_name,
-        "status": "BANNED_REQUEST_WAITING",
-        "date": now_str,
-    })
-
-    try:
-        log_txt = (
-            f"🚫 <b>[BANNED CHANNEL REPLACEMENT REQUEST]</b>\n\n"
-            f"🆔 <b>Request ID:</b> <code>{req_id}</code>\n"
-            f"👤 <b>User:</b> @{esc_html(uname) if uname else 'None'} (<code>{user_id}</code>)\n"
-            f"📺 <b>Banned Channel:</b> {esc_html(ch_name)} (<code>{channel_id}</code>)\n"
-            f"📚 <b>Pack:</b> <code>{esc_html(course_id)}</code>\n"
-            f"⏳ <b>Status:</b> Waiting in Dashboard\n"
-            f"⏰ <b>Time:</b> {now_str}"
-        )
-        orig_send_message(DB_CHANNEL_ID, log_txt, parse_mode="HTML")
-    except Exception:
-        pass
-
-    send_bilingual(
-        chat_id,
-        f"🚫 <b>{esc_html(ch_name)}</b> is banned or closed. Your request has been added to the waiting list.",
-        f"🚫 <b>{esc_html(ch_name)}</b> बैन या बंद हो चुका है। आपकी रिक्वेस्ट वेटिंग लिस्ट में जोड़ दी गई है।",
-        msg_type="general"
-    )
-
-# ==========================================
-# 🔀 ONE-TIME DATA TRANSFER + LOCK HELPERS
-# ==========================================
-def user_has_transfer_lock(user_id):
-    u = users_col.find_one({"user_id": user_id}, {"has_sent_transfer": 1, "has_received_transfer": 1}) or {}
-    return bool(u.get("has_sent_transfer") or u.get("has_received_transfer"))
-
-def start_transfer_flow(user_id):
-    if not is_transfer_enabled():
-        send_bilingual(
-            user_id,
-            "⚠️ Data Transfer feature is currently disabled by admin.",
-            "⚠️ डेटा ट्रांसफर फीचर अभी एडमिन द्वारा बंद किया गया है।",
-            msg_type="general"
-        )
-        return
-
-    if user_has_transfer_lock(user_id):
-        m_lk = InlineKeyboardMarkup()
-        if CHAT_LINK:
-            m_lk.row(InlineKeyboardButton("💬 Contact Admin", url=CHAT_LINK))
-        send_bilingual(
-            user_id,
-            "🔒 <b>Transfer Locked:</b> Data transfer is allowed only once. You cannot transfer again.",
-            "🔒 <b>ट्रांसफर लॉक:</b> डेटा ट्रांसफर सिर्फ़ एक बार होता है। आप दोबारा ट्रांसफर नहीं कर सकते।",
-            reply_markup=m_lk if m_lk.keyboard else None,
-            msg_type="general"
-        )
-        return
-
-    markup = InlineKeyboardMarkup().row(
-        InlineKeyboardButton("➡️ Transfer Now", callback_data="tr_start_now")
-    )
-    en_msg = (
-        "🔀 <b>Data Transfer Rules</b>\n"
-        "• One-time transfer only (sender cannot transfer again).\n"
-        "• Receiver gets it once and cannot transfer forward or back.\n"
-        "• Transferred items move from your account to the target account.\n"
-        "• Existing purchases on the other account remain safe."
-    )
-    hi_msg = (
-        "🔀 <b>डेटा ट्रांसफर के नियम</b>\n"
-        "• ट्रांसफर सिर्फ़ एक बार होगा (भेजने वाला दोबारा ट्रांसफर नहीं कर पाएगा)।\n"
-        "• लेने वाला भी आगे या वापस ट्रांसफर नहीं कर पाएगा।\n"
-        "• ट्रांसफर किया गया डेटा पुराने अकाउंट से हटकर नए अकाउंट में चला जाएगा।\n"
-        "• दूसरे अकाउंट के पहले से खरीदे हुए कोर्सेज सुरक्षित रहेंगे।"
-    )
-    send_bilingual(user_id, en_msg, hi_msg, reply_markup=markup, msg_type="general")
-
-def _remove_user_from_channel_best_effort(channel_id, user_id):
-    if channel_id is None:
-        return
-    try:
-        cid = int(channel_id)
-        bot.ban_chat_member(cid, int(user_id))
-        time.sleep(0.2)
-        bot.unban_chat_member(cid, int(user_id))
-    except Exception:
-        pass
-
-def execute_data_transfer(from_uid, to_uid, to_uname=""):
-    """User A से User B में purchases, left/rejoin status और banned waiting requests शिफ्ट करता है व लॉक लगाता है।"""
-    if user_has_transfer_lock(from_uid) or user_has_transfer_lock(to_uid):
-        return False, "Transfer lock active"
-
-    from_user = users_col.find_one({"user_id": from_uid}) or {}
-    to_user = users_col.find_one({"user_id": to_uid}) or {}
-    from_uname = from_user.get("username") or ""
-    resolved_to_uname = to_user.get("username") or to_uname or ""
-
-    user_purchases = list(purchases_col.find({"user_id": from_uid}).sort("_id", 1))
-    if not user_purchases:
-        return False, "No purchases to transfer"
-
-    transferred_items = []
-    total_amount = 0.0
-
-    for p in user_purchases:
-        cid = str(p.get("item_info", "")).split(" | ")[0].strip()
-        rate_str = purchase_amount(p)
-        try:
-            rate_val = float(rate_str) if rate_str else 0.0
-        except ValueError:
-            rate_val = 0.0
-        total_amount += rate_val
-        course = get_cached_course(cid) or {}
-        ch_label = channel_title_for(course) if course else (p.get("title") or cid)
-        transferred_items.append({
-            "course_id": cid,
-            "channel_name": ch_label,
-            "rate": rate_str or "0",
-        })
-
-        existing_b = purchases_col.find_one({"user_id": to_uid, "item_info": {"$regex": "^" + re.escape(cid) + r" \|"}})
-        if not existing_b:
-            purchases_col.insert_one({
-                "user_id": to_uid,
-                "username": f"@{resolved_to_uname}" if resolved_to_uname else f"User ({to_uid})",
-                "item_info": p.get("item_info", f"{cid} | Rate: ₹{rate_str or '0'} | TRANSFERRED"),
-                "date": get_ist_time(),
-                "title": p.get("title") or ch_label,
-                "link": p.get("link", ""),
-                "transferred_from": from_uid,
-            })
-
-        purchases_col.delete_one({"_id": p["_id"]})
-
-        # पुराने अकाउंट को चैनल से बाहर निकालने की कोशिश
-        for pr in course_join_pairs(course):
-            if pr.get("chat_id") is not None:
-                _remove_user_from_channel_best_effort(pr.get("chat_id"), from_uid)
-
-    # Copy-paste left events & rejoin usage
-    for ev in member_events_col.find({"user_id": from_uid}).sort("ts", 1):
-        member_events_col.insert_one({
-            "user_id": to_uid,
-            "course_id": ev.get("course_id"),
-            "chat_id": ev.get("chat_id"),
-            "event": ev.get("event"),
-            "date": ev.get("date") or get_ist_time(),
-            "ts": ev.get("ts") or time.time(),
-            "transferred_from": from_uid,
-        })
-
-    for rj in rejoin_usage_col.find({"user_id": from_uid}):
-        if rj.get("channel_id") is not None and rj.get("used"):
-            rejoin_usage_col.update_one(
-                {"user_id": to_uid, "channel_id": rj["channel_id"]},
-                {"$set": {"used": True, "used_at": rj.get("used_at") or get_ist_time(), "transferred_from": from_uid}},
-                upsert=True
-            )
-
-    # Copy-paste banned channel waiting requests
-    for br in banned_requests_col.find({"user_id": from_uid}):
-        banned_requests_col.insert_one({
-            "req_id": "req_" + str(uuid.uuid4())[:6],
-            "user_id": to_uid,
-            "username": resolved_to_uname,
-            "course_id": br.get("course_id"),
-            "channel_id": br.get("channel_id"),
-            "channel_name": br.get("channel_name"),
-            "status": br.get("status", "WAITING"),
-            "assigned_channel_id": br.get("assigned_channel_id"),
-            "assigned_channel_name": br.get("assigned_channel_name"),
-            "assigned_link": br.get("assigned_link"),
-            "created_at": br.get("created_at") or get_ist_time(),
-            "created_ts": time.time(),
-            "transferred_from": from_uid,
-        })
-
-    now_str = get_ist_time()
-    users_col.update_one(
-        {"user_id": from_uid},
-        {"$set": {"has_sent_transfer": True, "transferred_to": to_uid, "transferred_at": now_str}},
-        upsert=True
-    )
-    users_col.update_one(
-        {"user_id": to_uid},
-        {"$set": {"has_received_transfer": True, "transferred_from": from_uid, "transferred_at": now_str}},
-        upsert=True
-    )
-    invalidate_cache(f"user_{from_uid}")
-    invalidate_cache(f"user_{to_uid}")
-
-    items_summary = ", ".join(f"{it['channel_name']} (₹{it['rate']})" for it in transferred_items)
-    transfer_logs_col.insert_one({
-        "from_user_id": from_uid,
-        "from_username": from_uname,
-        "to_user_id": to_uid,
-        "to_username": resolved_to_uname,
-        "items": transferred_items,
-        "total_amount": round(total_amount, 2),
-        "created_at": now_str,
-        "created_ts": time.time(),
-    })
-
-    for it in transferred_items:
-        channel_logs_col.insert_one({
-            "user_id": to_uid,
-            "first_name": f"Transfer ({from_uid} -> {to_uid})",
-            "username": resolved_to_uname or "None",
-            "course_id": it["course_id"],
-            "channel_name": it["channel_name"],
-            "status": f"TRANSFERRED_FROM_{from_uid}_RATE_{it['rate']}",
-            "date": now_str,
-        })
-
-    try:
-        detail_lines = "\n".join(f"• {esc_html(it['channel_name'])} — <b>₹{esc_html(it['rate'])}</b> (<code>{esc_html(it['course_id'])}</code>)" for it in transferred_items)
-        log_msg = (
-            f"🔀 <b>[DATA TRANSFER COMPLETED]</b>\n\n"
-            f"📤 <b>From User:</b> @{esc_html(from_uname) if from_uname else 'None'} (<code>{from_uid}</code>)\n"
-            f"📥 <b>To User:</b> @{esc_html(resolved_to_uname) if resolved_to_uname else 'None'} (<code>{to_uid}</code>)\n"
-            f"📦 <b>Channels Count:</b> {len(transferred_items)}\n"
-            f"💰 <b>Total Value:</b> ₹{round(total_amount, 2)}\n\n"
-            f"<b>Channels & Rates:</b>\n{detail_lines}\n"
-            f"⏰ <b>Time:</b> {now_str}"
-        )
-        orig_send_message(DB_CHANNEL_ID, log_msg, parse_mode="HTML")
-    except Exception:
-        pass
-
-    send_bilingual(
-        from_uid,
-        f"✅ Data transfer successful to <b>{esc_html('@' + resolved_to_uname if resolved_to_uname else str(to_uid))}</b>.\n({esc_html(items_summary)})",
-        f"✅ डेटा ट्रांसफर सफल रहा। आपका डेटा <b>{esc_html('@' + resolved_to_uname if resolved_to_uname else str(to_uid))}</b> में भेज दिया गया है।\n({esc_html(items_summary)})",
-        msg_type="general"
-    )
-
-    send_bilingual(
-        to_uid,
-        f"✅ Data transfer successful from <b>{esc_html('@' + from_uname if from_uname else str(from_uid))}</b>.\nUse Re-Join or your links to send join requests for auto-approval.",
-        f"✅ डेटा ट्रांसफर सफल रहा। आपको <b>{esc_html('@' + from_uname if from_uname else str(from_uid))}</b> से डेटा मिल गया है।\nजॉइन रिक्वेस्ट भेजने पर ऑटो-अप्रूव हो जाएगा।",
-        msg_type="general"
-    )
-
-    return True, "OK"
-
-# ==========================================
 # 🛑 GATEKEEPER: JOIN REQUEST HANDLER
 # ==========================================
 def handle_chat_member(update):
+    """Channel में कौन join हुआ और कौन left हुआ, उसका रिकॉर्ड (My Orders की history के लिए)"""
     try:
         if update.new_chat_member.user.is_bot: return
         chat_id = update.chat.id
@@ -1807,102 +1247,29 @@ def handle_join_request(message):
     used_link = message.invite_link.invite_link if message.invite_link else ""
     
     course = None
+    # Now searching for either single channel_id or within channel_ids array
     for c in courses_col.find({"$or": [{"channel_id": chat_id}, {"channel_ids": chat_id}]}):
         if c.get("secret_text", "") and used_link in c.get("secret_text", ""):
             course = c
             break
-    if not course:
-        course = courses_col.find_one({"$or": [{"channel_id": chat_id}, {"channel_ids": chat_id}]})
-
-    assigned_req = banned_requests_col.find_one({
-        "user_id": user_id,
-        "assigned_channel_id": chat_id,
-        "status": "ASSIGNED"
-    })
-
-    if not course and not assigned_req:
-        return
+            
+    if not course: return
         
     if is_banned(user_id, getattr(message.from_user, "username", None)):
         try: bot.decline_chat_join_request(chat_id, user_id)
         except Exception: pass
         return
 
-    course_id = course["course_id"] if course else (assigned_req or {}).get("course_id", "replacement")
-    channel_name = (course.get("channel_name") if course else None) or (assigned_req.get("assigned_channel_name") if assigned_req else None) or message.chat.title or "Private Channel/Group"
-    purchase = purchases_col.find_one({"user_id": user_id, "item_info": {"$regex": re.escape(course_id)}}) if course else None
+    course_id = course["course_id"]
+    channel_name = course.get("channel_name") or message.chat.title or "Private Channel/Group"
+    purchase = purchases_col.find_one({"user_id": user_id, "item_info": {"$regex": re.escape(course_id)}})
     now_str = get_ist_time()
     
     u_first_name = message.from_user.first_name
     u_username = message.from_user.username or "None"
     u_men = f"<a href='tg://user?id={user_id}'>{u_first_name}</a>"
 
-    # Replacement channel assigned via Dashboard
-    if assigned_req and not purchase:
-        try:
-            bot.approve_chat_join_request(chat_id, user_id)
-            banned_requests_col.update_one({"_id": assigned_req["_id"]}, {"$set": {"status": "JOINED", "joined_at": now_str}})
-            channel_logs_col.insert_one({
-                "user_id": user_id, "first_name": u_first_name, "username": u_username,
-                "course_id": course_id, "channel_name": channel_name,
-                "status": "REPLACED_APPROVED", "date": now_str
-            })
-            send_request_received(user_id, used_link or assigned_req.get("assigned_link") or "", name=channel_name)
-        except Exception:
-            pass
-        return
-
     if purchase:
-        # Check if user had previously left this channel and already used their 1-time re-join
-        prev_events = list(member_events_col.find({"user_id": user_id, "course_id": course_id, "chat_id": chat_id}).sort("ts", 1))
-        has_left_before = any(e.get("event") == "left" for e in prev_events)
-        last_ev = prev_events[-1].get("event") if prev_events else None
-
-        if has_left_before and last_ev == "left":
-            if not is_rejoin_enabled():
-                try: bot.decline_chat_join_request(chat_id, user_id)
-                except Exception: pass
-                return
-
-            used_rec = rejoin_usage_col.find_one({"user_id": user_id, "channel_id": int(chat_id), "used": True})
-            if used_rec:
-                try: bot.decline_chat_join_request(chat_id, user_id)
-                except Exception: pass
-                channel_logs_col.insert_one({
-                    "user_id": user_id, "first_name": u_first_name, "username": u_username,
-                    "course_id": course_id, "channel_name": channel_name,
-                    "status": "REJOIN_DENIED_LIMIT", "date": now_str
-                })
-                m_ex = InlineKeyboardMarkup()
-                if CHAT_LINK:
-                    m_ex.row(InlineKeyboardButton("💬 Contact Admin", url=CHAT_LINK))
-                send_bilingual(
-                    user_id,
-                    "⛔ You cannot re-join this channel again. Please contact the admin.",
-                    "⛔ आप इस चैनल को दोबारा जॉइन नहीं कर सकते। कृपया एडमिन से बात करें।",
-                    reply_markup=m_ex if m_ex.keyboard else None,
-                    msg_type="general"
-                )
-                return
-
-            # Atomically consume the 1-time re-join right before approving
-            claimed = rejoin_usage_col.find_one_and_update(
-                {"user_id": user_id, "channel_id": int(chat_id), "used": {"$ne": True}},
-                {"$set": {"user_id": user_id, "channel_id": int(chat_id), "course_id": course_id, "used": True, "used_at": now_str}},
-                upsert=True,
-                return_document=pymongo.ReturnDocument.AFTER
-            )
-            if not claimed or not claimed.get("used"):
-                try: bot.decline_chat_join_request(chat_id, user_id)
-                except Exception: pass
-                return
-
-            channel_logs_col.insert_one({
-                "user_id": user_id, "first_name": u_first_name, "username": u_username,
-                "course_id": course_id, "channel_name": channel_name,
-                "status": "REJOIN_APPROVED", "date": now_str
-            })
-
         try:
             bot.approve_chat_join_request(chat_id, user_id)
             def _bg_log_ap():
@@ -2046,11 +1413,6 @@ def send_custom_start_menu(chat_id):
         else:
             markup.row(kbtn(mb["text"], callback_data=f"mbtn_{i}"))
 
-    if is_rejoin_enabled():
-        markup.row(InlineKeyboardButton("🔄 Re-Join", callback_data="start_rejoin_menu"))
-    if is_transfer_enabled():
-        markup.row(InlineKeyboardButton("🔀 Transfer Data", callback_data="start_transfer_menu"))
-
     if cfg:
         for b in cfg.get("buttons", []):
             b_url = b.get("url", "")
@@ -2071,7 +1433,7 @@ def send_custom_start_menu(chat_id):
         default_text = f"👋 <b>Welcome to our Store!</b>\n\nSelect an option below to get started:\n\n📊 <b>Your Stats:</b>\n🛒 Total Courses Bought: <b>{len(total_purchases)}</b>\n🎁 Offers Status: <b>{offer_status}</b>"
         bot.send_message(chat_id, default_text, reply_markup=markup, parse_mode="HTML", msg_type="menu")
 
-# ---- Admin panel ----
+# ---- Admin panel: categories -> sub-menus (सभी callbacks वही हैं, बस व्यवस्थित) ----
 ADMIN_CATEGORIES = {
     "packs": ("📦 Packs & Batches", [
         ("➕ Add Single Pack", "admin_add_course"),
@@ -2114,7 +1476,7 @@ def send_admin_panel(chat_id):
 
 def show_menu_btns(chat_id, msg_id):
     btns = get_menu_cfg()
-    kinds = {"my_orders": "My Order List", "rejoin": "Re-Join", "transfer_data": "Transfer Data", "link": "link", "message": "message"}
+    kinds = {"my_orders": "My Order List", "link": "link", "message": "message"}
     lines = [f"{i + 1}. {esc_html(b['text'])} <i>({kinds.get(b.get('action'), '')})</i>" for i, b in enumerate(btns)]
     txt = "📱 <b>Bottom Menu Buttons</b>\n\n" + ("\n".join(lines) if lines else "अभी कोई बटन नहीं है।")
     m = InlineKeyboardMarkup()
@@ -2132,20 +1494,22 @@ def show_admin_category(chat_id, msg_id, key):
     m.row(InlineKeyboardButton("🔙 Back", callback_data="admin_home"))
     bot.edit_message_text(f"<b>{title}</b>\nपसंद का ऑप्शन चुनें:", chat_id=chat_id, message_id=msg_id, reply_markup=m, parse_mode="HTML")
 
+
 # ==========================================
 # COMMANDS & HANDLERS
 # ==========================================
 @bot.message_handler(commands=["orders"])
 def orders_command(message):
+    """/orders = My Order List (बटन के बिना भी चलता है)"""
     if is_banned(message.chat.id, getattr(message.from_user, "username", None)): return
     send_my_orders(message.chat.id, getattr(message.from_user, "first_name", ""))
 
 @bot.message_handler(commands=["cancel"])
 def cancel_command(message):
+    """किसी भी चल रहे step/flow को रोकने के लिए (user + admin दोनों)"""
     uid = message.chat.id
     clear_user_state(uid)
     admin_data.pop(uid, None)
-    pending_transfers_col.delete_many({"from_user_id": uid, "status": "WAITING_TARGET_START"})
     bot.send_message(uid, "❌ <b>Cancelled.</b>\nकोई भी चल रहा process रोक दिया गया है। /start भेजें।", parse_mode="HTML", msg_type="general")
 
 @bot.message_handler(commands=["start"])
@@ -2163,31 +1527,12 @@ def start_command(message):
     mk = menu_markup()
     if mk: orig_send_message(user_id, CARRIER_TEXT, reply_markup=mk)
 
-    uname_clean = _norm_uname(getattr(message.from_user, "username", ""))
-
     def _bg_start():
         try: users_col.update_one({"user_id": user_id}, {"$set": {"user_id": user_id, "username": message.from_user.username or "", "updated_at": get_ist_time()}}, upsert=True)
         except: pass
     threading.Thread(target=_bg_start, daemon=True).start()
-
-    # Check if a pending transfer is waiting for this target account (B) to start the bot
-    if is_transfer_enabled():
-        q_wait = [{"to_user_id": user_id, "status": "WAITING_TARGET_START"}]
-        if uname_clean:
-            q_wait.append({"to_username": uname_clean, "status": "WAITING_TARGET_START"})
-        pend_tr = pending_transfers_col.find_one({"$or": q_wait, "expires_at_dt": {"$gt": datetime.now(timezone.utc)}})
-        if pend_tr:
-            pending_transfers_col.update_one({"_id": pend_tr["_id"]}, {"$set": {"to_user_id": user_id, "status": "COMPLETED"}})
-            ok, reason = execute_data_transfer(pend_tr["from_user_id"], user_id, uname_clean)
-            if ok:
-                return
     
     param = message.text.split()[1].strip() if len(message.text.split()) > 1 else ""
-
-    if param.startswith("tr_"):
-        if is_transfer_enabled():
-            start_transfer_flow(user_id)
-            return
 
     if param.startswith("off_"):
         offer = get_cached_offer(param)
@@ -2283,16 +1628,10 @@ def start_command(message):
         if is_admin(user_id): send_admin_panel(user_id)
         else: send_custom_start_menu(user_id)
 
-def _auto_erase_transfer_state(user_id):
-    st = get_user_state(user_id)
-    if st and st.get("step") in ("WAITING_TRANSFER_USERNAME", "WAITING_TRANSFER_CONFIRM"):
-        clear_user_state(user_id)
-        pending_transfers_col.delete_many({"from_user_id": user_id, "status": "WAITING_TARGET_START"})
-
 @bot.message_handler(content_types=["photo", "video", "document", "text"])
 def handle_all_messages(message):
     user_id = message.chat.id
-    chat_id = user_id
+    chat_id = user_id  # private chat में chat_id == admin/user id (admin flows इसी key से चलते हैं)
     if is_maintenance_mode() and not is_admin(user_id):
         orig_send_message(user_id, "⚠ <b>Bot is currently under maintenance.</b>\nServers are busy or undergoing updates. Please try again after some time.", parse_mode="HTML")
         return
@@ -2309,51 +1648,6 @@ def handle_all_messages(message):
     register_activity(user_id, message.message_id, "general")
 
     state = get_user_state(user_id)
-    if state and state.get("step") == "WAITING_TRANSFER_USERNAME":
-        if not is_transfer_enabled():
-            clear_user_state(user_id)
-            return
-        if user_has_transfer_lock(user_id):
-            clear_user_state(user_id)
-            send_bilingual(user_id, "🔒 Transfer is locked for your account.", "🔒 आपके अकाउंट के लिए ट्रांसफर लॉक है।", msg_type="general")
-            return
-        raw_target = (message.text or "").strip()
-        clean_uname = _norm_uname(raw_target)
-        target_uid = int(raw_target) if raw_target.isdigit() else None
-        if not target_uid and not re.fullmatch(r"[A-Za-z0-9_]{3,64}", clean_uname):
-            send_bilingual(
-                user_id,
-                "❌ Please enter a valid <b>@username</b>.",
-                "❌ कृपया सही <b>@username</b> भेजें।",
-                msg_type="general"
-            )
-            return
-        if target_uid == user_id or (clean_uname and clean_uname == _norm_uname(getattr(message.from_user, "username", ""))):
-            send_bilingual(
-                user_id,
-                "❌ You cannot transfer data to the same account.",
-                "❌ आप उसी अकाउंट में डेटा ट्रांसफर नहीं कर सकते।",
-                msg_type="general"
-            )
-            return
-
-        set_user_state(user_id, "WAITING_TRANSFER_CONFIRM", order_id=clean_uname, amount_key=str(target_uid or ""))
-        threading.Timer(get_transfer_timeout_minutes() * 60, _auto_erase_transfer_state, args=(user_id,)).start()
-
-        disp = f"@{clean_uname}" if clean_uname else str(target_uid)
-        markup = InlineKeyboardMarkup().row(
-            InlineKeyboardButton("✅ Yes", callback_data="tr_confirm_yes"),
-            InlineKeyboardButton("❌ Cancel", callback_data="tr_confirm_no")
-        )
-        send_bilingual(
-            user_id,
-            f"⚠️ <b>Are you sure?</b> Transfer all eligible data to <b>{esc_html(disp)}</b>?\nThis action is one-time and cannot be undone.",
-            f"⚠️ <b>क्या आप पक्का निश्चित हैं?</b> सारा डेटा <b>{esc_html(disp)}</b> में ट्रांसफर करें?\nयह एक बार होगा और वापस नहीं बदला जा सकेगा।",
-            reply_markup=markup,
-            msg_type="general"
-        )
-        return
-
     if state and state.get("step") == "WAITING_PAYMENT_SS":
         order_id = state.get("order_id")
         order = all_orders_cache.get(order_id) or orders_col.find_one({"order_id": order_id})
@@ -2389,7 +1683,6 @@ def handle_all_messages(message):
             cid = message.text.strip()
             if courses_col.delete_one({"course_id": cid}).deleted_count:
                 settings_col.update_one({"_id": "store_plans"}, {"$pull": {"course_ids": cid}})
-                invalidate_cache("store_plans")
                 invalidate_cache(f"course_{cid}")
                 bot.send_message(chat_id,f"✅ <b>Pack <code>{cid}</code> Deleted!</b>", parse_mode="HTML")
             elif batches_col.delete_one({"batch_id": cid}).deleted_count:
@@ -2816,7 +2109,7 @@ def handle_all_messages(message):
                         if not raw_uid: continue
                         try: uid = int(raw_uid)
                         except: continue
-                        if is_banned(uid): continue
+                        if is_banned(uid): continue  # banned यूज़र को broadcast नहीं
 
                         try:
                             if not m_items:
@@ -2873,6 +2166,7 @@ def handle_all_messages(message):
                 bot.send_message(chat_id,"❌ Invalid number. Send 0 or higher.")
             return
 
+# ये prefixes सिर्फ admins के लिए हैं (user-facing बटन इनमें नहीं आते)
 ADMIN_ONLY_PREFIXES = (
     "admin_", "ban_", "unban_", "menubtn_", "back_to_admin", "flash_", "gcbtn_", "succ_", "intl_", "menu_", "batch_",
     "bc_", "ftl_", "offtarget_", "ctype_", "plan_", "next_price", "skip_caption",
@@ -2884,111 +2178,6 @@ def handle_buttons(call):
     chat_id = call.message.chat.id
     msg_id = call.message.message_id
     data = call.data
-
-    if data in ("start_rejoin_menu", "rejoin_check_now"):
-        try: bot.answer_callback_query(call.id)
-        except Exception: pass
-        if data == "start_rejoin_menu":
-            start_rejoin_flow(chat_id)
-        else:
-            threading.Thread(target=run_rejoin_check_and_popup, args=(chat_id, call.from_user.id), daemon=True).start()
-        return
-
-    if data.startswith("rj_do_"):
-        try: bot.answer_callback_query(call.id)
-        except Exception: pass
-        rest = data[len("rj_do_"):]
-        parts = rest.rsplit("_", 1)
-        cid = parts[0]
-        try: ch_id = int(parts[1]) if parts[1] != "0" else None
-        except Exception: ch_id = None
-        threading.Thread(target=handle_rejoin_now_callback, args=(chat_id, call.from_user.id, cid, ch_id), daemon=True).start()
-        return
-
-    if data.startswith("rj_req_"):
-        try: bot.answer_callback_query(call.id)
-        except Exception: pass
-        rest = data[len("rj_req_"):]
-        parts = rest.rsplit("_", 1)
-        cid = parts[0]
-        try: ch_id = int(parts[1]) if parts[1] != "0" else None
-        except Exception: ch_id = None
-        threading.Thread(target=handle_banned_channel_request, args=(chat_id, call.from_user.id, cid, ch_id), daemon=True).start()
-        return
-
-    if data in ("start_transfer_menu", "tr_start_now", "tr_confirm_yes", "tr_confirm_no"):
-        try: bot.answer_callback_query(call.id)
-        except Exception: pass
-        uid = call.from_user.id
-        if data == "start_transfer_menu":
-            start_transfer_flow(uid)
-        elif data == "tr_start_now":
-            if not is_transfer_enabled():
-                send_bilingual(uid, "⚠️ Transfer is disabled.", "⚠️ ट्रांसफर बंद है।", msg_type="general")
-                return
-            if user_has_transfer_lock(uid):
-                send_bilingual(uid, "🔒 Transfer is locked for your account.", "🔒 आपके अकाउंट के लिए ट्रांसफर लॉक है।", msg_type="general")
-                return
-            set_user_state(uid, "WAITING_TRANSFER_USERNAME")
-            threading.Timer(get_transfer_timeout_minutes() * 60, _auto_erase_transfer_state, args=(uid,)).start()
-            send_bilingual(
-                uid,
-                "✏️ Please enter the <b>@username</b> where you want to transfer your data.",
-                "✏️ कृपया वह <b>@username</b> भेजें जिसमें आप अपना डेटा ट्रांसफर करना चाहते हैं।",
-                msg_type="general"
-            )
-        elif data == "tr_confirm_no":
-            clear_user_state(uid)
-            pending_transfers_col.delete_many({"from_user_id": uid, "status": "WAITING_TARGET_START"})
-            send_bilingual(uid, "❌ Transfer cancelled.", "❌ ट्रांसफर कैंसल कर दिया गया है।", msg_type="general")
-        elif data == "tr_confirm_yes":
-            st = get_user_state(uid)
-            clean_uname = (st or {}).get("order_id") or ""
-            raw_tuid = (st or {}).get("amount_key") or ""
-            target_uid = int(raw_tuid) if raw_tuid.isdigit() else None
-            clear_user_state(uid)
-
-            if not target_uid and clean_uname:
-                u_found = users_col.find_one({"username": {"$regex": "^" + re.escape(clean_uname) + "$", "$options": "i"}}, {"user_id": 1})
-                if u_found and u_found.get("user_id"):
-                    target_uid = int(u_found["user_id"])
-
-            if not target_uid:
-                exp_dt = datetime.now(timezone.utc) + timedelta(minutes=get_transfer_timeout_minutes())
-                pending_transfers_col.update_one(
-                    {"from_user_id": uid, "to_username": clean_uname, "status": "WAITING_TARGET_START"},
-                    {"$set": {
-                        "from_user_id": uid,
-                        "to_username": clean_uname,
-                        "status": "WAITING_TARGET_START",
-                        "created_at": get_ist_time(),
-                        "expires_at_dt": exp_dt
-                    }},
-                    upsert=True
-                )
-                bot_u = BOT_USERNAME if BOT_USERNAME and BOT_USERNAME != "your_bot" else (bot.get_me().username or "")
-                tr_link = f"https://t.me/{bot_u}?start=tr_{uid}" if bot_u else ""
-                m_l = InlineKeyboardMarkup()
-                if tr_link:
-                    m_l.row(InlineKeyboardButton("🔗 Open Bot Link", url=tr_link))
-                send_bilingual(
-                    uid,
-                    f"🔗 The target account hasn't started the bot yet. Open this link from that account and press Start:\n<code>{esc_html(tr_link)}</code>",
-                    f"🔗 जिस अकाउंट में ट्रांसफर करना है, उसने अभी बोट स्टार्ट नहीं किया है। उस अकाउंट से यह लिंक खोलकर Start करें:\n<code>{esc_html(tr_link)}</code>",
-                    reply_markup=m_l if m_l.keyboard else None,
-                    msg_type="general"
-                )
-                return
-
-            ok, info_msg = execute_data_transfer(uid, target_uid, clean_uname)
-            if not ok:
-                send_bilingual(
-                    uid,
-                    f"⚠️ Transfer could not be completed ({esc_html(info_msg)}).",
-                    f"⚠️ ट्रांसफर पूरा नहीं हो सका ({esc_html(info_msg)})।",
-                    msg_type="general"
-                )
-        return
 
     if data.startswith("mbtn_"):
         try: idx = int(data[5:])
@@ -3006,6 +2195,7 @@ def handle_buttons(call):
         except Exception: pass
         return
 
+    # actor = जिसने बटन दबाया (channel के बटन में chat_id channel का होता है, इसलिए from_user ज़रूरी है)
     actor = call.from_user.id
 
     if is_banned(actor, getattr(call.from_user, "username", None)):
@@ -3018,6 +2208,7 @@ def handle_buttons(call):
         except Exception: pass
         return
 
+    # 🔐 Admin-only बटन सिर्फ admins चला सकते हैं (Owner + Dashboard से add किए गए admins)
     if data.startswith(ADMIN_ONLY_PREFIXES) and not is_admin(actor):
         try: bot.answer_callback_query(call.id, "⛔ इस ऑप्शन की permission आपके पास नहीं है।", show_alert=True)
         except Exception: pass
@@ -3083,7 +2274,7 @@ def handle_buttons(call):
         oid = data.replace("cancel_order_", "")
         o_chk = orders_col.find_one({"order_id": oid}, {"user_id": 1, "chat_id": 1})
         if o_chk and o_chk.get("user_id") != actor and not is_admin(actor):
-            return
+            return  # दूसरे user का order cancel नहीं कर सकते
         orders_col.update_one({"order_id": oid}, {"$set": {"status": "CANCELLED"}})
         with pending_lock:
             for k, v in list(pending_orders.items()):
@@ -3101,7 +2292,7 @@ def handle_buttons(call):
             oid = data.replace("paydone_", "")
             order = all_orders_cache.get(oid) or orders_col.find_one({"order_id": oid})
             if not order: return
-            if order.get("user_id") != actor and not is_admin(actor): return
+            if order.get("user_id") != actor and not is_admin(actor): return  # दूसरे का order verify नहीं होगा
             if order.get("status") in ("COMPLETED_AUTO", "COMPLETED_MANUAL"): return
 
             amt_key = order.get("amount")
@@ -3474,3 +2665,2739 @@ def handle_buttons(call):
         send_admin_panel(chat_id)
     elif data == "admin_custom_menu":
         m = InlineKeyboardMarkup().row(InlineKeyboardButton("✏️ Set New", callback_data="menu_set_new")).row(InlineKeyboardButton("🗑 Reset Default", callback_data="menu_reset_default")).row(InlineKeyboardButton("🔙 Back", callback_data="back_to_admin"))
+        bot.edit_message_text("🎨 <b>Customize Start Menu</b>", chat_id=chat_id, message_id=msg_id, reply_markup=m, parse_mode="HTML")
+    elif data == "menu_set_new":
+        admin_data[chat_id] = {"step": "MENU_CUSTOM_CONTENT"}
+        bot.edit_message_text("📝 Send Photo, Video or Text:", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+    elif data == "menu_finish_save":
+        c = admin_data.get(chat_id, {}).get("menu_content", {})
+        settings_col.update_one({"_id": "start_menu"}, {"$set": {"media_type": c.get("media_type", "text"), "file_id": c.get("file_id"), "text": c.get("text", ""), "buttons": admin_data.get(chat_id, {}).get("buttons", []), "updated_at": get_ist_time()}}, upsert=True)
+        invalidate_cache("start_menu")
+        del admin_data[chat_id]
+        bot.edit_message_text("🎉 <b>Saved!</b>", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+        send_admin_panel(chat_id)
+    elif data == "menu_reset_default":
+        settings_col.delete_one({"_id": "start_menu"})
+        invalidate_cache("start_menu")
+        bot.edit_message_text("✅ <b>Reset!</b>", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+        send_admin_panel(chat_id)
+    elif data == "admin_create_batch":
+        admin_data[chat_id] = {"mode": "batch", "step": "TITLE", "course_ids": []}
+        bot.edit_message_text("📦 <b>Send Batch Title:</b>", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+    elif data == "admin_batch_existing":
+        admin_data[chat_id] = {"mode": "batch_existing", "step": "BATCH_EXISTING_TITLE", "course_ids": []}
+        bot.edit_message_text("📚 <b>Send Batch Title:</b>", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+    elif data == "admin_add_course":
+        admin_data[chat_id] = {"mode": "single", "step": "TITLE", "promo": [], "amount": None, "caption": "", "course_buttons": []}
+        bot.edit_message_text("📝 <b>Step 1: Send Course Title</b>", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+    elif data in ["admin_file_link", "admin_broadcast"]:
+        admin_data[chat_id] = {"step": "FTL_MEDIA" if data == "admin_file_link" else "BC_MEDIA", "media": []}
+        bot.edit_message_text(f"{'📎 File to Link' if data == 'admin_file_link' else '📢 Broadcast'}\nSend Media/Text.", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+    elif data == "next_price" and chat_id in admin_data:
+        admin_data[chat_id]["step"] = "AMOUNT"
+        bot.edit_message_text("💰 <b>Price (INR)</b>", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+    elif data == "batch_add_next":
+        admin_data[chat_id]["step"], admin_data[chat_id]["promo"], admin_data[chat_id]["caption"], admin_data[chat_id]["course_buttons"] = "TITLE", [], "", []
+        bot.edit_message_text("📝 <b>Send title for next pack:</b>", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+    elif data == "batch_finish":
+        d = admin_data.get(chat_id)
+        if d and d.get("course_ids"):
+            bid = "b_" + str(uuid.uuid4())[:6]
+            batches_col.update_one({"batch_id": bid}, {"$set": {"batch_id": bid, "title": d["title"], "course_ids": d["course_ids"]}}, upsert=True)
+            bot.edit_message_text(f"🎉 <b>Batch Created!</b>\n👉 <code>https://t.me/{BOT_USERNAME}?start={bid}</code>", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+            del admin_data[chat_id]
+            send_admin_panel(chat_id)
+            
+    elif data == "batch_add_channel":
+        admin_data[chat_id]["step"] = "CHANNEL_ID"
+        bot.edit_message_text("📢 <b>Forward next message OR send next Private Channel Link:</b>", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+        
+    elif data == "batch_finish_channel":
+        channels = admin_data.get(chat_id, {}).get("channels", [])
+        if not channels: return bot.edit_message_text("❌ No channels added.", chat_id=chat_id, message_id=msg_id)
+
+        cid = "c_" + str(uuid.uuid4())[:6]
+        secret_text = "👉 <b>Click below to join the Group(s)/Channel(s):</b>\n\n"
+        channel_ids = []
+        channel_names = []
+        
+        for ch in channels:
+            secret_text += f"🔹 {ch['name']}:\n{ch['link']}\n\n"
+            channel_ids.append(ch['id'])
+            channel_names.append(ch['name'])
+
+        combined_name = " + ".join(channel_names)
+
+        courses_col.update_one({"course_id": cid}, {"$set": {
+            "course_id": cid, "title": admin_data[chat_id].get("title", combined_name),
+            "promo_media": admin_data[chat_id]["promo"], "amount": admin_data[chat_id]["amount"],
+            "custom_caption": admin_data[chat_id].get("caption", ""), "secret_text": secret_text,
+            "channel_ids": channel_ids, "channel_name": combined_name,
+            "extra_buttons": admin_data[chat_id].get("course_buttons", [])
+        }}, upsert=True)
+
+        if admin_data[chat_id].get("mode") == "single":
+            bot.edit_message_text(f"🎉 <b>Channel Pack created! ({combined_name})</b>\n👉 <code>https://t.me/{bot.get_me().username}?start={cid}</code>", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+            del admin_data[chat_id]
+            send_admin_panel(chat_id)
+        elif admin_data[chat_id].get("mode") == "batch":
+            admin_data[chat_id]["course_ids"].append(cid)
+            admin_data[chat_id]["step"] = "NEXT_ACTION"
+            m = InlineKeyboardMarkup().row(InlineKeyboardButton("➕ Add Another", callback_data="batch_add_next")).row(InlineKeyboardButton("✅ Finish Batch", callback_data="batch_finish"))
+            bot.edit_message_text("✅ <b>Pack saved to batch!</b>", chat_id=chat_id, message_id=msg_id, reply_markup=m, parse_mode="HTML")
+            
+    elif data == "admin_user_info":
+        recs = list(purchases_col.find().sort("_id", -1).limit(15))
+        txt = "👥 <b>Recent Purchases:</b>\n\n" + "".join(f"👤 {r.get('username')} | 📅 {r.get('date', '')[:10]} | 📚 <code>{r.get('item_info')}</code>\n" for r in recs) if recs else "No purchases yet."
+        bot.edit_message_text(txt, chat_id=chat_id, message_id=msg_id, reply_markup=InlineKeyboardMarkup().row(InlineKeyboardButton("🔙 Back", callback_data="back_to_admin")), parse_mode="HTML")
+    elif data == "back_to_admin":
+        try: bot.delete_message(chat_id, msg_id)
+        except Exception: pass
+        send_admin_panel(chat_id)
+    elif data.startswith("mainmenu_"):
+        t = data.replace("mainmenu_", "")
+        if t.startswith("c_"):
+            def _bg_c():
+                c = get_cached_course(t)
+                if c: send_course_to_user(chat_id, c)
+            threading.Thread(target=_bg_c, daemon=True).start()
+        elif t.startswith("b_"):
+            def _bg_b():
+                b = batches_col.find_one({"batch_id": t})
+                if b: send_batch_to_user(chat_id, b)
+            threading.Thread(target=_bg_b, daemon=True).start()
+    elif data == "bc_done":
+        admin_data[chat_id]["step"], admin_data[chat_id]["buttons"] = "BC_BUTTONS", []
+        bot.send_message(chat_id,"✅ <b>Media Saved!</b> Add button or Finish.", reply_markup=InlineKeyboardMarkup().row(InlineKeyboardButton("🚀 Finish", callback_data="bc_finish")), parse_mode="HTML")
+    elif data == "bc_finish":
+        admin_data[chat_id]["step"] = "BC_TIME"
+        bot.send_message(chat_id,"⏳ <b>How many hours should this broadcast stay? (0 for permanent):</b>", parse_mode="HTML")
+    elif data == "ftl_done":
+        admin_data[chat_id]["step"], admin_data[chat_id]["buttons"] = "FTL_BUTTONS", []
+        bot.send_message(chat_id,"✅ <b>Media Saved!</b> Add button or Finish.", reply_markup=InlineKeyboardMarkup().row(InlineKeyboardButton("🚀 Finish", callback_data="ftl_finish")), parse_mode="HTML")
+    elif data == "ftl_finish":
+        fid = "f_" + str(uuid.uuid4())[:6]
+        file_links_col.update_one({"file_code": fid}, {"$set": {"file_code": fid, "media_data": admin_data[chat_id].get("media", []), "button_data": admin_data[chat_id].get("buttons", [])}}, upsert=True)
+        bot.send_message(chat_id,f"🎉 <b>Link Created!</b>\n👉 <code>https://t.me/{BOT_USERNAME}?start={fid}</code>", parse_mode="HTML")
+        del admin_data[chat_id]
+        send_admin_panel(chat_id)
+
+# ==========================================
+# FLASK WEB SERVER & API
+# ==========================================
+app = Flask(__name__)
+
+def _session_secret():
+    """Login cookie का secret। पहली बार बनता है और boot file में सेव रहता है।"""
+    data = {}
+    try:
+        with open(BOOT_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f) or {}
+    except Exception:
+        data = {}
+    if not data.get("SESSION_SECRET"):
+        data["SESSION_SECRET"] = secrets.token_urlsafe(32)
+        try:
+            with open(BOOT_FILE, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.chmod(BOOT_FILE, 0o600)
+        except Exception:
+            pass
+    return data["SESSION_SECRET"]
+
+app.secret_key = _session_secret()
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                  PERMANENT_SESSION_LIFETIME=timedelta(days=7))
+AMOUNT_RE_DECIMAL = re.compile(r"(?:Rs\.?|₹|INR)\s*([\d,]+\.\d{1,2})", re.IGNORECASE)
+AMOUNT_RE_INT = re.compile(r"(?:Rs\.?|₹|INR)\s*([\d,]+)(?!\.\d)", re.IGNORECASE)
+BOT_USERNAME = "your_bot" 
+
+@app.route("/")
+def home(): return "Telegram Bot API Running."
+
+_WEBHOOK_TEXT_KEYS = ("text", "message", "body", "sms", "msg")
+
+def _webhook_fields():
+    """SMS text और source को JSON, form या query string से निकालता है.
+    अलग-अलग forwarder apps अलग नाम भेजते हैं (text/message/body...), इसलिए सब मान लिए जाते हैं."""
+    data = {}
+    if request.method == "POST":
+        j = request.get_json(silent=True)
+        if isinstance(j, dict): data.update(j)
+        if request.form: data.update({k: v for k, v in request.form.items()})
+    data_args = {k: v for k, v in request.args.items()}
+    for k, v in data_args.items(): data.setdefault(k, v)
+    text = ""
+    for key in _WEBHOOK_TEXT_KEYS:
+        v = data.get(key)
+        if isinstance(v, str) and v.strip():
+            text = v.strip()
+            break
+    src = data.get("source")
+    src_name = str(src).strip()[:60] if isinstance(src, (str, int, float)) else ""
+    return text, src_name
+
+@app.route("/sms-webhook/<secret>", methods=["GET", "POST"])
+def sms_webhook(secret):
+    if secret != SMS_HOOK_SECRET: return "forbidden", 403
+    sms_text, src_name = _webhook_fields()
+    if not sms_text: return "no 'text' param", 400
+    
+    m = AMOUNT_RE_DECIMAL.search(sms_text)
+    has_dec = bool(m)
+    if not m: m = AMOUNT_RE_INT.search(sms_text)
+    if not m: return "no amount", 200
+
+    amt_str = m.group(1).replace(",", "")
+    f_round = f"{float(amt_str):.2f}" if not has_dec else amt_str
+    sms_pool_col.insert_one({"amount": f_round, "raw_text": sms_text, "status": "UNUSED", "created_at_dt": datetime.now(timezone.utc), "created_at_str": get_ist_time(), "source": src_name})
+
+    order, amb = None, False
+    with pending_lock:
+        cands = [amt_str] if has_dec and amt_str in pending_orders else [f_round] if not has_dec and f_round in pending_orders else [k for k in pending_orders if not has_dec and k.startswith(amt_str + ".")]
+        if len(cands) == 1: order = pending_orders.pop(cands[0])
+        else: amb = len(cands) > 1
+
+    if not order:
+        stale_cutoff = time.time() - get_order_hold_seconds()
+        order = orders_col.find_one({"amount": f_round, "status": {"$in": ["PENDING", "EXPIRED"]}, "created_at": {"$gte": stale_cutoff}})
+    
+    if order:
+        updated = sms_pool_col.update_one({"amount": f_round, "status": "UNUSED"}, {"$set": {"status": "PROCESSED"}})
+        if updated.modified_count > 0:
+            deliver_course_to_buyer(order, sms_text=sms_text, is_manual=False)
+        return "matched", 200
+    if amb:
+        try: orig_send_message(DB_CHANNEL_ID, f"⚠️ <b>Ambiguous</b> ₹{amt_str}\n📩 <code>{sms_text[:300]}</code>", parse_mode="HTML")
+        except Exception: pass
+        return "ambiguous", 200
+    return "saved_to_pool", 200
+
+def _app_status_public():
+    """Android ऐप का आखिरी heartbeat, dashboard के status icon के लिए"""
+    try:
+        doc = settings_col.find_one({"_id": "app_status"}) or {}
+    except Exception:
+        doc = {}
+    last = doc.get("last_seen") or 0
+    return {
+        "online": bool(last) and (time.time() - last) < 150,
+        "connected_ever": bool(last),
+        "last_seen": doc.get("last_seen_str", ""),
+        "device": doc.get("device", ""),
+        "pending": doc.get("pending", 0),
+    }
+
+_GH_CACHE = {"t": 0.0, "data": None}
+_APK_CACHE = {"tag": "", "data": None}
+
+def _ver_tuple(s):
+    nums = re.findall(r"\d+", str(s or ""))
+    return tuple(int(x) for x in nums[:4]) or (0,)
+
+def _github_latest_release(force=False):
+    """GitHub से latest release लाता है। 10 मिनट तक cache रहता है, ताकि GitHub पर बार-बार call न जाए।"""
+    repo = str(CFG.get("APP_GITHUB_REPO", "") or "").strip()
+    if not repo:
+        return None
+    now = time.time()
+    age = now - _GH_CACHE["t"]
+    if _GH_CACHE["data"] is not None and (age < 600 or (force and age < 60)):
+        return _GH_CACHE["data"]
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "store-bot"}
+    tok = str(CFG.get("APP_GITHUB_TOKEN", "") or "").strip()
+    if tok:
+        headers["Authorization"] = "Bearer " + tok
+    try:
+        req = urllib.request.Request("https://api.github.com/repos/" + repo + "/releases/latest", headers=headers)
+        with urllib.request.urlopen(req, timeout=10) as r:
+            rel = json.loads(r.read().decode("utf-8"))
+    except Exception as e:
+        print(f"⚠️ GitHub release check failed: {e}", flush=True)
+        _GH_CACHE["t"] = now
+        return _GH_CACHE["data"]
+    apk = next((a for a in rel.get("assets", []) if str(a.get("name", "")).lower().endswith(".apk")), None)
+    data = {"tag": rel.get("tag_name", ""), "notes": (rel.get("body") or "")[:500],
+            "published": rel.get("published_at", ""), "apk": apk}
+    _GH_CACHE["t"] = now
+    _GH_CACHE["data"] = data
+    return data
+
+def _download_apk(rel):
+    """APK लाता है। Private repo के लिए token यहीं सर्वर पर रहता है, फ़ोन को कभी नहीं जाता।"""
+    if _APK_CACHE["tag"] == rel["tag"] and _APK_CACHE["data"]:
+        return _APK_CACHE["data"]
+    asset = rel["apk"]
+    tok = str(CFG.get("APP_GITHUB_TOKEN", "") or "").strip()
+    if tok:
+        req = urllib.request.Request(asset["url"], headers={"Accept": "application/octet-stream",
+                                     "Authorization": "Bearer " + tok, "User-Agent": "store-bot"})
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+        try:
+            with urllib.request.build_opener(_NoRedirect).open(req, timeout=30) as r:
+                data = r.read()
+        except urllib.error.HTTPError as e:
+            loc = e.headers.get("Location")
+            if e.code not in (301, 302, 303, 307, 308) or not loc:
+                raise
+            with urllib.request.urlopen(loc, timeout=120) as r2:
+                data = r2.read()
+    else:
+        req = urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "store-bot"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            data = r.read()
+    _APK_CACHE["tag"] = rel["tag"]
+    _APK_CACHE["data"] = data
+    return data
+
+@app.route("/sms-webhook/<secret>/apk")
+def sms_app_apk(secret):
+    """Android ऐप यहीं से नया APK डाउनलोड करता है"""
+    if secret != SMS_HOOK_SECRET: return "forbidden", 403
+    rel = _github_latest_release()
+    if not rel or not rel.get("apk"): return "no apk", 404
+    data = _download_apk(rel)
+    return Response(data, mimetype="application/vnd.android.package-archive",
+                    headers={"Content-Disposition": "attachment; filename=app-update.apk"})
+
+@app.route("/sms-webhook/<secret>/heartbeat", methods=["GET", "POST"])
+def sms_app_heartbeat(secret):
+    """Android ऐप हर मिनट यहाँ 'मैं चालू हूँ' भेजता है, और Save के समय कनेक्शन टेस्ट के लिए"""
+    if secret != SMS_HOOK_SECRET: return "forbidden", 403
+    d = request.get_json(silent=True) or {}
+    try: pending = int(d.get("pending") or 0)
+    except (TypeError, ValueError): pending = 0
+    app_ver = str(d.get("app_version") or "")[:20]
+    settings_col.update_one({"_id": "app_status"}, {"$set": {
+        "last_seen": time.time(),
+        "last_seen_str": get_ist_time(),
+        "device": str(d.get("device") or "Android")[:80],
+        "pending": pending,
+        "app_version": app_ver,
+    }}, upsert=True)
+    reply = {"ok": True, "server_time": get_ist_time()}
+    rel = _github_latest_release()
+    if rel and rel.get("apk") and _ver_tuple(rel["tag"]) > _ver_tuple(app_ver):
+        reply["update"] = {
+            "available": True,
+            "version": rel["tag"],
+            "apk_url": request.host_url.rstrip("/") + "/sms-webhook/" + secret + "/apk",
+            "notes": rel.get("notes", "")[:300],
+        }
+    return jsonify(reply)
+
+def _is_logged_in():
+    return bool(DASHBOARD_PASSWORD and session.get("dash_ok"))
+
+_login_fail = {}  # IP -> गलत कोशिशों का समय (memory में, 15 मिनट की सीमा)
+
+def _login_blocked(ip):
+    now = time.time()
+    arr = [t for t in _login_fail.get(ip, []) if now - t < 900]
+    _login_fail[ip] = arr
+    return len(arr) >= 5
+
+def require_auth(f):
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        if _is_logged_in():
+            return f(*args, **kwargs)
+        # पहली setup (dashboard password अभी नहीं बना): सिर्फ़ config खुला रहता है, उसमें setup code लगता है
+        if not DASHBOARD_PASSWORD and request.path == "/dashboard/api/config":
+            return f(*args, **kwargs)
+        return jsonify({"error": "Login required", "login_required": True}), 401
+    return wrapper
+
+@app.route("/dashboard/api/app-update")
+@require_auth
+def api_app_update():
+    """Dashboard की 'App update' page: GitHub पर नया version है या नहीं"""
+    repo = str(CFG.get("APP_GITHUB_REPO", "") or "").strip()
+    if not repo:
+        return jsonify({"configured": False})
+    check = request.args.get("check") == "1"
+    rel = _github_latest_release(force=check)
+    try:
+        installed = (settings_col.find_one({"_id": "app_status"}) or {}).get("app_version", "")
+    except Exception:
+        installed = ""
+    available = bool(rel and rel.get("apk") and _ver_tuple(rel["tag"]) > _ver_tuple(installed))
+    return jsonify({
+        "configured": True,
+        "repo": repo,
+        "installed": installed or "",
+        "latest": (rel or {}).get("tag", ""),
+        "has_apk": bool(rel and rel.get("apk")),
+        "available": available,
+        "notes": (rel or {}).get("notes", ""),
+        "published": (rel or {}).get("published", ""),
+        "error": "" if rel else "GitHub से जानकारी नहीं मिली। Repo नाम, token या internet जाँचें।",
+    })
+
+@app.route("/dashboard/api/app-status")
+@require_auth
+def api_app_status():
+    return jsonify(_app_status_public())
+
+def _strip_html(s): return re.sub(r"<[^>]*>", "", s or "").strip()
+def _order_ts(o):
+    if o.get("delivered_at_ts"): return o["delivered_at_ts"]
+    ds = o.get("delivered_at")
+    if ds:
+        try: return datetime.strptime(ds, "%d-%m-%Y %I:%M:%S %p").replace(tzinfo=IST).timestamp()
+        except Exception: pass
+    return o.get("created_at", 0)
+
+@app.route("/dashboard/api/overview")
+@require_auth
+def api_overview():
+    completed_q = {"status": {"$in": ["COMPLETED_AUTO", "COMPLETED_MANUAL"]}}
+    today_start = (datetime.now(IST).replace(hour=0, minute=0, second=0, microsecond=0)).timestamp()
+    # पहले हर order लोड होता था (धीमा); अब database खुद जोड़ता है (तेज़)
+    agg = list(orders_col.aggregate([
+        {"$match": {**completed_q, "delivered_at_ts": {"$gte": today_start}}},
+        {"$group": {"_id": None, "total": {"$sum": {"$toDouble": "$amount"}}}},
+    ]))
+    today_amt = agg[0]["total"] if agg else 0
+    
+    return jsonify({
+        "total_users": users_col.count_documents({}), "total_qr_generated": orders_col.count_documents({}),
+        "active_pending": orders_col.count_documents({"status": "PENDING"}), "completed_total": orders_col.count_documents(completed_q),
+        "expired_total": orders_col.count_documents({"status": "EXPIRED"}), "pending_sms": sms_pool_col.count_documents({"status": "UNUSED"}),
+        "today_amount": round(today_amt, 2)
+    })
+
+@app.route("/dashboard/api/orders")
+@require_auth
+def api_orders():
+    st = request.args.get("status", "all")
+    q = {"status": "PENDING"} if st == "pending" else {"status": {"$in": ["COMPLETED_AUTO", "COMPLETED_MANUAL"]}} if st == "completed" else {"status": "EXPIRED"} if st == "expired" else {}
+    now = time.time()
+    out = []
+    for o in orders_col.find(q).sort("created_at", -1).limit(300):
+        remaining = max(0, int(QR_EXPIRY_SECONDS - (now - o.get("created_at", now)))) if o.get("status") == "PENDING" else None
+        out.append({
+            "order_id": o.get("order_id"), "user": _strip_html(o.get("user_mention", "")), "course_id": o.get("course_id"), 
+            "amount": o.get("amount"), "status": o.get("status"), "created_at": o.get("created_at_str"),
+            "remaining_seconds": remaining, "method": {"COMPLETED_AUTO": "Auto SMS", "COMPLETED_MANUAL": "Manual"}.get(o.get("status")),
+            "has_screenshot": bool(o.get("manual_msg_id"))
+        })
+    return jsonify(out)
+
+@app.route("/dashboard/api/orders/clear-open", methods=["POST"])
+@require_auth
+def api_clear_open_orders():
+    """सारे PENDING और EXPIRED orders CANCELLED करता है, ताकि उनके amounts फिर खाली हो जाएँ. कुछ delete नहीं होता, COMPLETED orders को नहीं छुआ जाता."""
+    to_clear = list(orders_col.find({"status": {"$in": ["PENDING", "EXPIRED"]}}))
+    if not to_clear: return jsonify({"status": "success", "cleared": 0})
+    ids = [o["order_id"] for o in to_clear if o.get("order_id")]
+    res = orders_col.update_many({"order_id": {"$in": ids}, "status": {"$in": ["PENDING", "EXPIRED"]}},
+                                 {"$set": {"status": "CANCELLED", "cleared_at": get_ist_time()}})
+    with pending_lock:
+        for k, v in list(pending_orders.items()):
+            if v.get("order_id") in ids: pending_orders.pop(k, None)
+    for oid in ids:
+        o = all_orders_cache.get(oid)
+        if isinstance(o, dict): o["status"] = "CANCELLED"
+    def _update_channel():
+        for o in to_clear:
+            try: update_channel_order_status(o, "CANCELLED")
+            except Exception: pass
+    threading.Thread(target=_update_channel, daemon=True).start()
+    return jsonify({"status": "success", "cleared": res.modified_count})
+
+@app.route("/dashboard/api/orders/<order_id>/approve", methods=["POST"])
+@require_auth
+def api_approve_order(order_id):
+    order = orders_col.find_one({"order_id": order_id})
+    if order and order.get("status") in ["PENDING", "EXPIRED"]:
+        deliver_course_to_buyer(order, sms_text="Dashboard Approved", is_manual=True)
+        return jsonify({"status": "success"})
+    return jsonify({"status": "error"}), 400
+
+@app.route("/dashboard/api/orders/<order_id>/cancel", methods=["POST"])
+@require_auth
+def api_cancel_order(order_id):
+    order = orders_col.find_one({"order_id": order_id})
+    if order and order.get("status") in ["PENDING", "EXPIRED"]:
+        orders_col.update_one({"order_id": order_id}, {"$set": {"status": "CANCELLED"}})
+        with pending_lock: pending_orders.pop(order.get("amount"), None)
+        update_channel_order_status(order, "CANCELLED")
+        uid = order.get("user_id") or order.get("chat_id")
+        qmid = order.get("qr_msg_id")
+        if uid and qmid:
+            try: bot.delete_message(uid, qmid)
+            except Exception: pass
+            try: bot.send_message(uid, "❌ <b>Your order has been cancelled by Admin.</b>", parse_mode="HTML", msg_type="general")
+            except Exception: pass
+        return jsonify({"status": "success"})
+    return jsonify({"status": "error"}), 400
+
+@app.route("/dashboard/api/inject-sms", methods=["POST"])
+@require_auth
+def api_inject_sms():
+    d = request.json or {}
+    amount = str(d.get("amount", "")).strip()
+    if not amount: return jsonify({"error": "Amount is required"}), 400
+    if not re.fullmatch(r"\d+(\.\d{1,2})?", amount): return jsonify({"error": "Amount must be a number, e.g. 50 or 50.01"}), 400
+    sms_text = f"You've received Rs.{amount} from Dashboard Test via PhonePe for txn T{int(time.time()*1000)}"
+    
+    with app.test_client() as client:
+        resp = client.get(f"/sms-webhook/{SMS_HOOK_SECRET}?text={sms_text}")
+        return jsonify({"status": "success", "result": resp.get_data(as_text=True)})
+
+@app.route("/dashboard/api/courses", methods=["GET"])
+@require_auth
+def api_courses():
+    out = []
+    for c in courses_col.find().sort("_id", -1):
+        out.append({"course_id": c.get("course_id"), "title": c.get("title", ""), "amount": c.get("amount"), "caption": c.get("custom_caption", "")[:40], "is_channel": bool(c.get("channel_id") or c.get("channel_ids")), "channel_name": c.get("channel_name", "")})
+    return jsonify(out)
+
+@app.route("/dashboard/api/courses/<course_id>", methods=["DELETE"])
+@require_auth
+def api_delete_course(course_id):
+    courses_col.delete_one({"course_id": course_id})
+    settings_col.update_one({"_id": "store_plans"}, {"$pull": {"course_ids": course_id}})
+    invalidate_cache("store_plans")
+    invalidate_cache(f"course_{course_id}")
+    return jsonify({"status": "success"})
+
+@app.route("/dashboard/api/courses/<course_id>/buyers")
+@require_auth
+def api_course_buyers(course_id):
+    course = get_cached_course(course_id)
+    is_channel = bool(course and (course.get("channel_id") or course.get("channel_ids")))
+    completed_q = {"course_id": course_id, "status": {"$in": ["COMPLETED_AUTO", "COMPLETED_MANUAL"]}}
+    out = []
+    for o in orders_col.find(completed_q).sort("delivered_at_ts", -1):
+        uid = o.get("user_id")
+        joined = None
+        if is_channel:
+            joined = channel_logs_col.count_documents({"user_id": uid, "course_id": course_id, "status": "APPROVED"}) > 0
+        out.append({
+            "user_id": uid, "user": _strip_html(o.get("user_mention", f"User ({uid})")),
+            "amount": o.get("amount"), "purchased_at": o.get("delivered_at") or o.get("created_at_str"),
+            "method": {"COMPLETED_AUTO": "Auto SMS", "COMPLETED_MANUAL": "Manual"}.get(o.get("status")),
+            "channel_joined": joined
+        })
+    return jsonify({"course_id": course_id, "is_channel": is_channel, "channel_name": (course or {}).get("channel_name"), "buyers": out})
+
+@app.route("/dashboard/api/offers", methods=["GET", "POST"])
+@require_auth
+def api_offers():
+    if request.method == "POST":
+        d = request.json
+        off_code = "off_" + str(uuid.uuid4())[:6]
+        now_ts = time.time()
+        hrs = float(d.get("hours", 24))
+        doc = {
+            "offer_code": off_code, "discount_percent": int(d.get("discount", 10)),
+            "target_type": d.get("target_type", "all"), "target_course_id": d.get("course_id", ""),
+            "max_users": int(d.get("max_users", -1)), "per_user_limit": int(d.get("per_user_limit", 1)), "used_count": 0,
+            "created_at_ts": now_ts, "expires_at_ts": now_ts + (hrs * 3600),
+            "expires_str": (datetime.now(IST) + timedelta(hours=hrs)).strftime("%d-%m-%Y %I:%M %p")
+        }
+        offers_col.insert_one(doc)
+        return jsonify({"status": "success"})
+    
+    out = []
+    now = time.time()
+    for o in offers_col.find().sort("created_at_ts", -1):
+        status = "Active" if o["expires_at_ts"] > now and (o["max_users"] == -1 or o["used_count"] < o["max_users"]) else "Expired"
+        link = f"https://t.me/{BOT_USERNAME}?start={o['offer_code']}"
+        out.append({"offer_code": o["offer_code"], "discount": o["discount_percent"], "target": o["target_type"], "course": o["target_course_id"], "used": o["used_count"], "max": o["max_users"], "per_user": o.get("per_user_limit", 1), "expires": o["expires_str"], "status": status, "link": link})
+    return jsonify(out)
+
+@app.route("/dashboard/api/offers/<offer_code>", methods=["DELETE"])
+@require_auth
+def api_delete_offer(offer_code):
+    offers_col.delete_one({"offer_code": offer_code})
+    return jsonify({"status": "success"})
+
+@app.route("/dashboard/api/system-settings", methods=["GET", "POST"])
+@require_auth
+def api_system_settings():
+    if request.method == "POST":
+        data = request.json
+        old_cfg = get_cached_setting("system_settings") or {}
+        was_maintenance = old_cfg.get("maintenance", False)
+        is_maintenance_now = data.get("maintenance", False)
+        
+        doc = {
+            "maintenance": is_maintenance_now,
+            "chat_cleanup_seconds": int(data.get("cleanup_seconds", 86400)),
+            "auto_del_promos": data.get("auto_del_promos", True),
+            "auto_del_broadcasts": data.get("auto_del_broadcasts", True),
+            "auto_del_purchases": data.get("auto_del_purchases", False),
+            "protect_content": bool(data.get("protect_content", False)),
+            "course_timer_minutes": int(data.get("course_timer_minutes", 0)),
+            "order_hold_hours": max(1, int(float(data.get("order_hold_hours", 12) or 12))),
+            "first_exact_amount": bool(data.get("first_exact_amount", old_cfg.get("first_exact_amount", False))),
+            "updated_at": get_ist_time()
+        }
+        settings_col.update_one({"_id": "system_settings"}, {"$set": doc}, upsert=True)
+        invalidate_cache("system_settings")
+
+        if was_maintenance and not is_maintenance_now:
+            def broadcast_back_online():
+                msg = "✅ <b>Bot is Back Online! / बोट चालू हो गया है!</b>\n\nMaintenance is complete. You can now continue using the bot smoothly."
+                for u in users_col.find():
+                    uid = u.get("user_id") or u.get("chat_id")
+                    if uid and int(uid) != ADMIN_ID and not is_banned(int(uid)):
+                        try:
+                            orig_send_message(int(uid), msg, parse_mode="HTML")
+                            time.sleep(0.04)
+                        except: pass
+            threading.Thread(target=broadcast_back_online, daemon=True).start()
+
+        return jsonify({"status": "success"})
+    
+    cfg = get_cached_setting("system_settings") or {}
+    return jsonify({
+        "maintenance": cfg.get("maintenance", False),
+        "cleanup_seconds": int(cfg.get("cleanup_seconds", 86400)),
+        "order_hold_hours": int(cfg.get("order_hold_hours", 12)),
+        "auto_del_promos": cfg.get("auto_del_promos", True),
+        "auto_del_broadcasts": cfg.get("auto_del_broadcasts", True),
+        "auto_del_purchases": cfg.get("auto_del_purchases", False),
+        "protect_content": cfg.get("protect_content", False),
+        "course_timer_minutes": int(cfg.get("course_timer_minutes", 0)),
+        "first_exact_amount": bool(cfg.get("first_exact_amount", False)),
+    })
+
+@app.route("/dashboard/api/force-clear-chats", methods=["POST"])
+@require_auth
+def api_force_clear_chats():
+    data = request.json or {}
+    del_promos = data.get("del_promos", True)
+    del_broadcasts = data.get("del_broadcasts", True)
+    del_purchases = data.get("del_purchases", False)
+
+    def manual_clear_all():
+        with tracker_lock: chats = list(user_chat_messages.keys())
+        for cid in chats:
+            clear_inactive_chat(cid, is_force=True, force_del_promos=del_promos, force_del_broadcasts=del_broadcasts, force_del_purchases=del_purchases)
+            time.sleep(0.05)
+            
+    threading.Thread(target=manual_clear_all, daemon=True).start()
+    return jsonify({"status": "success", "message": "Chat clearing started safely in background."})
+
+@app.route("/dashboard/api/user-lookup")
+@require_auth
+def api_user_lookup():
+    """ऊपर की सर्च बार: ID या username से यूज़र ढूंढो + उसके कोर्स और चैनल के नाम"""
+    q = request.args.get("q", "").strip()
+    if not q: return jsonify([])
+    if q.isdigit():
+        uid = int(q)
+        u = users_col.find_one({"user_id": uid}, {"user_id": 1, "username": 1}) or {}
+        users = [{"user_id": uid, "username": u.get("username", "")}]
+    else:
+        found = users_col.find({"username": {"$regex": re.escape(q.lstrip("@")), "$options": "i"}}, {"user_id": 1, "username": 1}).limit(10)
+        users = [{"user_id": x.get("user_id"), "username": x.get("username", "")} for x in found]
+    users = [u for u in users if u["user_id"] is not None]
+    uids = [u["user_id"] for u in users]
+    purchases = list(purchases_col.find({"user_id": {"$in": uids}}).sort("_id", 1)) if uids else []
+    rows = _purchase_rows(purchases)
+    by_uid = {}
+    for p, row in zip(purchases, rows):
+        by_uid.setdefault(p.get("user_id"), []).append(row)
+    out = []
+    for u in users:
+        prs = by_uid.get(u["user_id"], [])
+        out.append({
+            "user_id": u["user_id"],
+            "username": u["username"],
+            "purchases": prs,
+            "total": round(sum(r.get("rate") or 0 for r in prs), 2),
+            "channels": sorted({r["channel_name"] for r in prs if r.get("channel_name")}),
+        })
+    return jsonify(out)
+
+# ==========================================
+# 📊 SERVER LOAD (Linux /proc से, कोई extra package नहीं)
+# ==========================================
+LOAD_STATE = {"supported": False, "cpu": None, "mem": None, "mem_used_mb": None, "mem_total_mb": None,
+              "bot_cpu": None, "bot_mem_mb": None, "load1": None, "ncpu": os.cpu_count() or 1, "updated": ""}
+
+def _read_cpu_total():
+    with open("/proc/stat") as f:
+        vals = [int(x) for x in f.readline().split()[1:9]]
+    return sum(vals), vals[3] + vals[4]  # total, idle (+iowait)
+
+def _read_mem():
+    info = {}
+    with open("/proc/meminfo") as f:
+        for line in f:
+            k, v = line.split(":", 1); info[k] = int(v.split()[0])  # kB
+    total = info["MemTotal"]; avail = info.get("MemAvailable", info.get("MemFree", 0))
+    return round((1 - avail / total) * 100, 1), round((total - avail) / 1024), round(total / 1024)
+
+def _read_bot_proc():
+    with open("/proc/self/stat") as f:
+        fields = f.read().rsplit(")", 1)[1].split()
+    ticks = int(fields[11]) + int(fields[12])  # utime + stime
+    rss_mb = None
+    with open("/proc/self/status") as f:
+        for line in f:
+            if line.startswith("VmRSS:"): rss_mb = round(int(line.split()[1]) / 1024, 1)
+    return ticks, rss_mb
+
+def load_sampler():
+    try: clk = os.sysconf("SC_CLK_TCK")
+    except Exception: clk = 100
+    prev = None
+    while True:
+        try:
+            tot, idle = _read_cpu_total()
+            ticks, rss = _read_bot_proc()
+            now = time.time()
+            mem_pct, used_mb, total_mb = _read_mem()
+            cpu = bot_cpu = None
+            if prev and tot > prev["tot"]:
+                cpu = round((1 - (idle - prev["idle"]) / (tot - prev["tot"])) * 100, 1)
+                bot_cpu = round((ticks - prev["ticks"]) / clk / max(now - prev["t"], 0.001) / LOAD_STATE["ncpu"] * 100, 1)
+            prev = {"tot": tot, "idle": idle, "ticks": ticks, "t": now}
+            LOAD_STATE.update(supported=True, cpu=cpu, mem=mem_pct, mem_used_mb=used_mb, mem_total_mb=total_mb,
+                              bot_cpu=bot_cpu, bot_mem_mb=rss, load1=round(os.getloadavg()[0], 2),
+                              updated=get_ist_time())
+        except Exception:
+            LOAD_STATE["supported"] = False  # Linux नहीं है तो बस बंद
+            return
+        time.sleep(4)
+
+def load_level(cpu):
+    if cpu is None: return "unknown", "Measuring… please wait a few seconds"
+    if cpu < 30: return "free", "Free: the bot is free and runs smoothly"
+    if cpu < 60: return "light", "Light traffic: all good"
+    if cpu < 85: return "busy", "Busy: traffic is high right now"
+    return "heavy", "Heavy load: replies may be slow for a moment"
+
+def _ist_text(ts):
+    if not ts: return ""
+    return datetime.fromtimestamp(float(ts), BAN_TZ).strftime("%d %b %Y, %I:%M %p")
+
+@app.route("/dashboard/api/bans", methods=["GET", "POST"])
+@require_auth
+def api_bans():
+    if request.method == "POST":
+        d = request.json or {}
+        raw_h = d.get("hours")
+        try: hours = None if raw_h in (None, "", "perm") else float(raw_h)
+        except (TypeError, ValueError): return jsonify({"error": "Invalid duration"}), 400
+        if hours is not None and hours <= 0: return jsonify({"error": "Duration must be more than 0"}), 400
+        try: set_ban(str(d.get("target", "")), hours, str(d.get("reason", "")))
+        except ValueError as e: return jsonify({"error": str(e)}), 400
+        return jsonify({"status": "success"})
+    now = time.time()
+    out = []
+    for b in banned_col.find({}).sort("banned_at_ts", -1):
+        if not b.get("permanent") and b.get("until") and b["until"] <= now:
+            banned_col.delete_one({"_id": b["_id"]})
+            continue
+        out.append({
+            "user_id": b.get("user_id"), "username": b.get("username", ""),
+            "permanent": bool(b.get("permanent")), "until_text": _ist_text(b.get("until")),
+            "banned_at": b.get("banned_at", ""), "reason": b.get("reason", ""),
+        })
+    BAN_CACHE["ts"] = 0.0
+    return jsonify(out)
+
+@app.route("/dashboard/api/bans/remove", methods=["POST"])
+@require_auth
+def api_unban():
+    try: n = unban_user(str((request.json or {}).get("target", "")))
+    except ValueError as e: return jsonify({"error": str(e)}), 400
+    return jsonify({"status": "success", "removed": n})
+
+@app.route("/dashboard/api/courses/<course_id>/price", methods=["POST"])
+@require_auth
+def api_course_price(course_id):
+    raw = str((request.json or {}).get("amount", "")).strip()
+    try:
+        amt = float(raw)
+        if amt <= 0: raise ValueError
+    except ValueError:
+        return jsonify({"error": "Price 0 से ज़्यादा डालें"}), 400
+    amt_s = str(int(amt)) if amt.is_integer() else f"{amt:.2f}"
+    res = courses_col.update_one({"course_id": course_id}, {"$set": {"amount": amt_s}})
+    if res.matched_count == 0: return jsonify({"error": "Course नहीं मिला"}), 404
+    invalidate_cache(f"course_{course_id}")
+    return jsonify({"status": "success", "amount": amt_s})
+
+@app.route("/dashboard/api/success-msg", methods=["GET", "POST"])
+@require_auth
+def api_success_msg():
+    if request.method == "POST":
+        d = request.json or {}
+        if d.get("reset"):
+            settings_col.delete_one({"_id": "success_msg_cfg"})
+            invalidate_cache("success_msg_cfg")
+            return jsonify({"status": "success"})
+        buttons = []
+        for b in (d.get("buttons") or [])[:8]:
+            t = str(b.get("text", "")).strip()[:64]
+            u = str(b.get("url", "")).strip()
+            if not t or not (u.lower() == "close" or u.startswith("http")):
+                return jsonify({"error": f"Button '{t or '?'}': link https:// से शुरू होना चाहिए (या close)"}), 400
+            buttons.append({"text": t, "url": u, "style": str(b.get("style", "")).lower()})
+        def _clean_btn(x, default_text):
+            x = x or {}
+            return {"text": str(x.get("text", "")).strip()[:64] or default_text,
+                    "style": str(x.get("style", "")).lower(), "enabled": bool(x.get("enabled", True))}
+        between = str(d.get("between", ""))[:2000]
+        cfg = {
+            "header": str(d.get("header", ""))[:1000],
+            "between": between,
+            "body": str(d.get("body", ""))[:1000],
+            "main_btn": _clean_btn(d.get("main_btn"), "📢 Send Request"),
+            "buttons": buttons,
+            "received_text": str(d.get("received_text", ""))[:1000],
+            "received_btn": _clean_btn(d.get("received_btn"), "📺 Open Channel"),
+            "text": between,
+            "updated_at": get_ist_time(),
+        }
+        settings_col.update_one({"_id": "success_msg_cfg"}, {"$set": cfg}, upsert=True)
+        invalidate_cache("success_msg_cfg")
+        return jsonify({"status": "success"})
+    return jsonify(get_success_cfg())
+
+def _parse_menu_lines(txt):
+    out = []
+    for line in str(txt or "").splitlines():
+        if not line.strip(): continue
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) < 2 or not parts[0]: raise ValueError(f"गलत लाइन: {line.strip()[:60]}")
+        text, act = parts[0][:64], parts[1].lower()
+        val = parts[2] if len(parts) > 2 else ""
+        if act in ("orders", "my orders", "my_orders"):
+            out.append({"text": text, "action": "my_orders", "value": ""})
+        elif act == "link":
+            if not val.startswith("http"): raise ValueError(f"'{text}': link https:// से शुरू होना चाहिए")
+            out.append({"text": text, "action": "link", "value": val})
+        elif act == "message":
+            if not val: raise ValueError(f"'{text}': message खाली नहीं हो सकता")
+            out.append({"text": text, "action": "message", "value": val[:2000]})
+        else:
+            raise ValueError(f"'{text}': action 'orders', 'link' या 'message' होना चाहिए")
+    if len(out) > 12: raise ValueError("Maximum 12 buttons")
+    return out
+
+def _validate_menu_buttons(items):
+    if len(items) > 12: raise ValueError("Maximum 12 buttons")
+    out = []
+    for b in items:
+        text = str(b.get("text", "")).strip()[:64]
+        act = str(b.get("action", "")).strip()
+        val = str(b.get("value", "")).strip()
+        if not text: raise ValueError("बटन का नाम खाली नहीं हो सकता")
+        if act == "my_orders":
+            out.append({"text": text, "action": "my_orders", "value": ""})
+        elif act == "link":
+            if not val.startswith("http"): raise ValueError(f"'{text}': link https:// से शुरू होना चाहिए")
+            out.append({"text": text, "action": "link", "value": val})
+        elif act == "message":
+            links = []
+            for l in (b.get("links") or [])[:8]:
+                lt = str(l.get("text", "")).strip()[:64]
+                lu = str(l.get("url", "")).strip()
+                if not lt or not lu.startswith("http"):
+                    raise ValueError(f"'{text}': हर link button के लिए text और https:// link चाहिए")
+                links.append({"text": lt, "url": lu, "style": str(l.get("style", "")).lower()})
+            if not val and not links: raise ValueError(f"'{text}': message या कम से कम एक link चाहिए")
+            out.append({"text": text, "action": "message", "value": val[:2000], "links": links})
+        else:
+            raise ValueError(f"'{text}': action गलत है")
+    return out
+
+@app.route("/dashboard/api/menu-config", methods=["GET", "POST"])
+@require_auth
+def api_menu_config():
+    if request.method == "GET":
+        return jsonify({"buttons": get_menu_cfg(), "footer": get_footer_text(), "live": get_live_cfg()})
+    d = request.json or {}
+    try:
+        if isinstance(d.get("buttons"), list): buttons = _validate_menu_buttons(d["buttons"])
+        elif "menu_text" in d: buttons = _parse_menu_lines(d.get("menu_text", ""))
+        else: buttons = None
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+    live_set = None
+    old_live = get_live_cfg()
+    if isinstance(d.get("live"), dict):
+        lv = d["live"]
+        enabled = bool(lv.get("enabled"))
+        ch = str(lv.get("channel_id", "")).strip()
+        if enabled and not re.fullmatch(r"-?\d{6,}", ch):
+            return jsonify({"error": "Feed channel ID सिर्फ़ numbers में डालें (जैसे -1001234567890)"}), 400
+        link = str(lv.get("share_link", "")).strip()
+        if link and not link.startswith("http"):
+            return jsonify({"error": "Share link https:// से शुरू होना चाहिए"}), 400
+        live_set = {"enabled": enabled, "channel_id": ch,
+                    "share_text": str(lv.get("share_text", "")).strip()[:64] or "🔗 Join & Buy",
+                    "share_link": link, "updated_at": get_ist_time()}
+
+    menu_set = {"updated_at": get_ist_time()}
+    if buttons is not None:
+        menu_set["buttons"] = buttons
+        menu_set["my_orders_removed"] = not any(b.get("action") == "my_orders" for b in buttons)
+    if "footer" in d: menu_set["footer"] = str(d.get("footer") or "")[:300]
+    settings_col.update_one({"_id": "menu_cfg"}, {"$set": menu_set}, upsert=True)
+    invalidate_cache("menu_cfg")
+
+    if live_set is not None:
+        settings_col.update_one({"_id": "live_feed_cfg"}, {"$set": live_set}, upsert=True)
+        invalidate_cache("live_feed_cfg")
+        if live_set["enabled"] and live_set["channel_id"] and live_set["channel_id"] != old_live["channel_id"]:
+            purchases_col.update_many({}, {"$unset": {"feed_posted": ""}})
+            if start_backfill_job(): return jsonify({"status": "success", "backfill": "started"})
+            return jsonify({"status": "success", "backfill": "busy"})
+    return jsonify({"status": "success"})
+
+@app.route("/dashboard/api/live-feed/backfill", methods=["POST"])
+@require_auth
+def api_live_backfill():
+    cfg = get_live_cfg()
+    if not cfg["enabled"] or not cfg["channel_id"]:
+        return jsonify({"error": "पहले Live feed ON करके channel ID save करें"}), 400
+    if not start_backfill_job():
+        return jsonify({"error": "पहले से भेजा जा रहा है"}), 409
+    return jsonify({"status": "started"})
+
+@app.route("/dashboard/api/live-feed/status")
+@require_auth
+def api_live_status():
+    return jsonify(live_job_snapshot())
+
+@app.route("/dashboard/api/live-feed/stop", methods=["POST"])
+@require_auth
+def api_live_stop():
+    with LIVE_JOB_LOCK:
+        if LIVE_JOB["status"] not in ("running", "stopping"):
+            return jsonify({"error": "कुछ चल नहीं रहा"}), 400
+        LIVE_JOB.update(stop=True, status="stopping")
+    return jsonify({"status": "stopping"})
+
+@app.route("/dashboard/api/load")
+@require_auth
+def api_load():
+    snap = dict(LOAD_STATE)
+    lvl, msg = load_level(snap.get("cpu"))
+    snap["level"], snap["message"] = lvl, msg
+    return jsonify(snap)
+
+@app.route("/dashboard/api/purchases", methods=["DELETE"])
+@require_auth
+def api_remove_purchase():
+    """किसी यूज़र का एक कोर्स का खरीदी-रिकॉर्ड हटाता है (इससे नया join access बंद होता है)"""
+    d = request.json or {}
+    try: uid = int(d.get("user_id"))
+    except (TypeError, ValueError): return jsonify({"error": "Invalid user ID"}), 400
+    cid = str(d.get("course_id", "")).strip()
+    if not cid: return jsonify({"error": "Course ID is required"}), 400
+    res = purchases_col.delete_many({"user_id": uid, "item_info": {"$regex": "^" + re.escape(cid) + r" \|"}})
+    return jsonify({"status": "success", "removed": res.deleted_count})
+
+@app.route("/dashboard/api/broadcast", methods=["POST"])
+@require_auth
+def api_broadcast():
+    data = request.json or {}
+    msg = (data.get("message") or "").strip()
+    btns = data.get("buttons", [])
+    if not msg: return jsonify({"error": "Empty message"}), 400
+
+    markup = telebot.types.InlineKeyboardMarkup()
+    for b in btns:
+        if b.get("text") and b.get("url"):
+            b_url = b["url"]
+            if b_url.lower() == "close": markup.add(telebot.types.InlineKeyboardButton(b["text"], callback_data="close_msg"))
+            elif b_url.startswith("http"): markup.add(telebot.types.InlineKeyboardButton(b["text"], url=b_url))
+            else: markup.add(telebot.types.InlineKeyboardButton(b["text"], callback_data=b_url))
+    if not markup.keyboard: markup = None
+
+    bid = "bc_" + uuid.uuid4().hex[:8]
+    broadcasts_col.insert_one({
+        "bid": bid, "message": msg, "created_at": get_ist_time(), "created_ts": time.time(),
+        "status": "SENDING", "sent": [], "sent_count": 0, "removed": False,
+    })
+
+    def run_bc():
+        sent = []
+        for u in users_col.find({}):
+            raw_uid = u.get("user_id") or u.get("chat_id") or u.get("_id")
+            if not raw_uid: continue
+            try:
+                uid = int(raw_uid)
+                if is_banned(uid): continue  # banned यूज़र को broadcast नहीं
+                m_sent = bot.send_message(uid, msg, reply_markup=markup, parse_mode="HTML", disable_web_page_preview=True)
+                sent.append([uid, m_sent.message_id])
+                time.sleep(0.04)
+            except Exception: pass
+        # भेजे गए हर message की ID सेव होती है, ताकि बाद में सबकी चैट से हटाया जा सके
+        broadcasts_col.update_one({"bid": bid}, {"$set": {"status": "SENT", "sent": sent, "sent_count": len(sent)}})
+
+    threading.Thread(target=run_bc, daemon=True).start()
+    return jsonify({"status": "success", "bid": bid})
+
+@app.route("/dashboard/api/broadcasts")
+@require_auth
+def api_broadcasts():
+    out = []
+    for b in broadcasts_col.find({}, {"sent": 0}).sort("created_ts", -1).limit(30):
+        out.append({
+            "bid": b.get("bid"), "message": b.get("message", ""), "created_at": b.get("created_at", ""),
+            "status": b.get("status", ""), "sent_count": b.get("sent_count", 0), "removed": b.get("removed", False),
+        })
+    return jsonify(out)
+
+@app.route("/dashboard/api/broadcasts/<bid>", methods=["DELETE"])
+@require_auth
+def api_remove_broadcast(bid):
+    """भेजे गए broadcast को सभी यूज़र्स की चैट से हटाता है (Telegram 48 घंटे के अंदर वाले messages हटाने देता है)"""
+    b = broadcasts_col.find_one({"bid": bid})
+    if not b: return jsonify({"error": "Broadcast not found"}), 404
+    if b.get("removed"): return jsonify({"error": "This broadcast was already removed"}), 400
+    if b.get("status") != "SENT": return jsonify({"error": "Broadcast is still sending. Remove it after it finishes"}), 400
+
+    def run_rm():
+        for uid, mid in b.get("sent", []):
+            try: bot.delete_message(uid, mid)
+            except Exception: pass
+            time.sleep(0.05)
+        broadcasts_col.update_one({"bid": bid}, {"$set": {"removed": True, "sent": []}})
+
+    threading.Thread(target=run_rm, daemon=True).start()
+    return jsonify({"status": "success"})
+
+DASH_ICON_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+                 '<rect width="64" height="64" rx="16" fill="#4f8cff"/>'
+                 '<text x="32" y="43" font-size="34" text-anchor="middle">🛍</text></svg>')
+
+@app.route("/dashboard/icon.svg")
+def dashboard_icon():
+    return Response(DASH_ICON_SVG, mimetype="image/svg+xml")
+
+@app.route("/dashboard/manifest.json")
+def dashboard_manifest():
+    """Dashboard को phone/PC में App की तरह install करने के लिए"""
+    return jsonify({
+        "name": "Store Dashboard", "short_name": "Store", "start_url": "/dashboard", "display": "standalone",
+        "background_color": "#0b0f14", "theme_color": "#0b0f14",
+        "icons": [{"src": "/dashboard/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
+    })
+
+@app.route("/dashboard/api/channel-logs")
+@require_auth
+def api_channel_logs():
+    return jsonify([{
+        "user_id": l["user_id"], 
+        "first_name": l.get("first_name", "Unknown"),
+        "username": l.get("username", "None"),
+        "course": l["course_id"], 
+        "channel_name": l.get("channel_name", "Unknown Channel"), 
+        "status": l["status"], 
+        "date": l["date"]
+    } for l in channel_logs_col.find().sort("_id", -1).limit(100)])
+
+@app.route("/dashboard/api/sms-pool")
+@require_auth
+def api_sms_pool():
+    return jsonify([{"amount": s.get("amount"), "created_at": s.get("created_at_str"), "preview": (s.get("raw_text") or "")[:100]} for s in sms_pool_col.find({"status": "UNUSED"}).sort("created_at_dt", -1).limit(100)])
+
+def _cid_of(p):
+    """खरीदी के रिकॉर्ड से course ID निकालता है (item_info = 'c_xxx | Rate: ...')"""
+    return (p.get("item_info") or "").split(" |")[0].strip()
+
+def _rate_of(p):
+    """खरीदी के रिकॉर्ड से rate निकालता है (item_info में 'Rate: ₹xxx' लिखा होता है)"""
+    m = re.search(r"Rate: ₹\s*([\d.]+)", p.get("item_info") or "")
+    return float(m.group(1)) if m else None
+
+def _purchase_rows(purchases):
+    """खरीदी के रिकॉर्ड को dashboard के लिए आसान format में बदलता है (कोर्स + चैनल का नाम)"""
+    cids = list({_cid_of(p) for p in purchases if _cid_of(p)})
+    cmap = {}
+    if cids:
+        for c in courses_col.find({"course_id": {"$in": cids}}, {"course_id": 1, "channel_name": 1, "title": 1}):
+            cmap[c.get("course_id")] = c
+    rows = []
+    for p in purchases:
+        cid = _cid_of(p)
+        c = cmap.get(cid, {})
+        rows.append({
+            "course_id": cid,
+            "title": p.get("title") or c.get("title") or cid,
+            "channel_name": c.get("channel_name") or "",
+            "date": p.get("date", ""),
+            "link": p.get("link", ""),
+            "rate": _rate_of(p),
+        })
+    return rows
+
+@app.route("/dashboard/api/users")
+@require_auth
+def api_users():
+    search_q = request.args.get("search", "").strip()
+    query = {}
+    if search_q:
+        if search_q.isdigit(): query = {"user_id": int(search_q)}
+        else: query = {"username": {"$regex": re.escape(search_q), "$options": "i"}}
+    users = list(users_col.find(query).sort("updated_at", -1).limit(200))
+    uids = [u.get("user_id") for u in users]
+    purchases = list(purchases_col.find({"user_id": {"$in": uids}}).sort("_id", 1))
+    rows = _purchase_rows(purchases)
+    by_uid = {}
+    for p, row in zip(purchases, rows):
+        by_uid.setdefault(p.get("user_id"), []).append(row)
+    return jsonify([{
+        "user_id": u.get("user_id"),
+        "username": u.get("username", "None"),
+        "updated_at": u.get("updated_at"),
+        "purchases": by_uid.get(u.get("user_id"), []),
+    } for u in users])
+
+DASHBOARD_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Store">
+<link rel="manifest" href="/dashboard/manifest.json">
+<link rel="icon" href="/dashboard/icon.svg" type="image/svg+xml">
+<title>Store Dashboard</title>
+<style>
+:root{
+  --bg:#000000; --surface:#0a0a0a; --surface-2:#111111; --surface-3:#171717;
+  --line:#1f1f1f; --line-2:#2a2a2a;
+  --text:#f2f2f2; --muted:#8a8a8a; --dim:#5c5c5c;
+  --ok:#4ade80; --warn:#fbbf24; --bad:#f87171;
+  --radius:14px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%;background:var(--bg)}
+body{color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+input,select,textarea{background:var(--bg);border:1px solid var(--line-2);border-radius:10px;padding:10px 12px;width:100%;outline:none;transition:border-color .15s}
+input:focus,select:focus,textarea:focus{border-color:#4a4a4a}
+textarea{min-height:110px;resize:vertical}
+input[type=checkbox]{width:18px;height:18px;accent-color:#fff;flex:none}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}
+.muted{color:var(--muted)}
+.dim{color:var(--dim)}
+a{color:var(--text);text-decoration:underline;text-underline-offset:3px;text-decoration-color:#444}
+
+/* ---------- top bar ---------- */
+.topbar{position:fixed;top:0;left:0;right:0;height:60px;display:flex;align-items:center;gap:12px;padding:0 16px;background:#000;border-bottom:1px solid var(--line);z-index:20}
+.icon-btn{width:38px;height:38px;border-radius:10px;border:1px solid var(--line-2);background:transparent;display:grid;place-items:center;flex:none;transition:background .15s}
+.icon-btn:hover{background:var(--surface-2)}
+.icon-btn svg{width:18px;height:18px;stroke:var(--text);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.brand{font-weight:600;font-size:15px;letter-spacing:.01em;white-space:nowrap}
+.search{flex:1;display:flex;gap:8px;max-width:560px;margin:0 auto}
+.search input{padding:9px 14px;border-radius:999px;background:var(--surface);font-size:13.5px}
+.search input::placeholder{color:var(--dim)}
+.search button{padding:0 16px;border-radius:999px;border:1px solid var(--line-2);background:var(--text);color:#000;font-weight:600;font-size:13px;white-space:nowrap}
+.avatar{width:36px;height:36px;border-radius:50%;background:var(--surface-3);border:1px solid var(--line-2);display:grid;place-items:center;font-weight:600;font-size:13px;flex:none}
+.menu{position:fixed;right:14px;top:68px;background:var(--surface);border:1px solid var(--line-2);border-radius:12px;min-width:200px;padding:6px;display:none;box-shadow:0 20px 40px rgba(0,0,0,.8);z-index:25}
+.menu.open{display:block}
+.menu button{display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;border:none;background:none;border-radius:8px;text-align:left;font-size:13.5px}
+.menu button:hover{background:var(--surface-2)}
+.menu hr{border:none;border-top:1px solid var(--line);margin:6px 4px}
+
+/* ---------- side panel ---------- */
+.overlay{position:fixed;inset:0;background:rgba(0,0,0,.7);opacity:0;pointer-events:none;transition:opacity .25s;z-index:30}
+.overlay.show{opacity:1;pointer-events:auto}
+.drawer{position:fixed;top:0;bottom:0;left:0;width:260px;max-width:84vw;background:#000;border-right:1px solid var(--line);transform:translateX(-102%);transition:transform .28s cubic-bezier(.2,.8,.2,1);z-index:40;padding:18px 10px;overflow-y:auto}
+.drawer.open{transform:translateX(0)}
+.drawer .head{display:flex;align-items:center;gap:10px;padding:4px 10px 14px}
+.drawer .head .logo{width:34px;height:34px;border-radius:10px;background:var(--text);color:#000;display:grid;place-items:center;font-weight:700}
+.nav-title{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--dim);padding:16px 12px 6px}
+.nav-item{display:flex;align-items:center;gap:10px;width:100%;padding:9px 12px;border:none;background:none;border-radius:9px;text-align:left;color:var(--muted);font-size:13.5px;transition:background .12s,color .12s}
+.nav-item svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.nav-item:hover{background:var(--surface-2);color:var(--text)}
+.nav-item.active{background:var(--surface-3);color:var(--text);font-weight:600}
+
+/* ---------- content ---------- */
+main{padding:84px 18px 56px;max-width:1040px;margin:0 auto}
+.page-head{margin-bottom:18px}
+.page-head h1{font-size:20px;font-weight:600;margin:0;letter-spacing:-.01em}
+.page-head p{margin:4px 0 0;color:var(--muted);font-size:13px}
+.note{border:1px solid var(--line);border-radius:12px;padding:12px 14px;color:var(--muted);font-size:13px;margin-bottom:16px;background:var(--surface)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin-bottom:16px}
+.card h3{margin:0 0 4px;font-size:14px;font-weight:600}
+.card .sub-h{margin:0 0 14px;color:var(--muted);font-size:12.5px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:18px}
+.stat{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px;cursor:pointer;transition:border-color .15s,background .15s}
+.stat:hover{border-color:var(--line-2);background:var(--surface-2)}
+.stat .k{color:var(--muted);font-size:12px}
+.stat .v{font-size:24px;font-weight:600;margin-top:6px;letter-spacing:-.02em}
+
+/* list rows */
+.row{display:flex;align-items:center;gap:14px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:8px;transition:opacity .2s,border-color .15s}
+.row:hover{border-color:var(--line-2)}
+.row .grow{flex:1;min-width:0}
+.row .title{font-weight:600;overflow-wrap:anywhere}
+.row .meta{color:var(--muted);font-size:12.5px;margin-top:3px;overflow-wrap:anywhere}
+.row .right{display:flex;flex-direction:column;align-items:flex-end;gap:8px;flex:none}
+.row .end{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.amount{font-weight:600;font-size:15px;font-variant-numeric:tabular-nums}
+.price-edit{display:flex;gap:6px;margin-top:8px;justify-content:flex-end;align-items:center}
+.price-in{width:110px;padding:6px 8px}
+.row.state-pending{box-shadow:inset 2px 0 0 var(--warn)}
+.row.state-ok{box-shadow:inset 2px 0 0 var(--ok)}
+.row.state-bad{box-shadow:inset 2px 0 0 var(--bad)}
+.row.removing{opacity:.3;pointer-events:none}
+
+.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;font-size:11.5px;border:1px solid var(--line-2);color:var(--muted);white-space:nowrap}
+.pill.ok{color:var(--ok);border-color:rgba(74,222,128,.25)}
+.pill.warn{color:var(--warn);border-color:rgba(251,191,36,.25)}
+.pill.bad{color:var(--bad);border-color:rgba(248,113,113,.25)}
+.pill.solid{background:var(--text);color:#000;border-color:var(--text)}
+.pill.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px}
+
+/* buttons */
+.btn{display:inline-flex;align-items:center;gap:6px;padding:8px 13px;border-radius:9px;border:1px solid var(--line-2);background:var(--surface-2);font-weight:500;font-size:13px;white-space:nowrap;transition:background .12s,border-color .12s,opacity .12s}
+.btn:hover{background:var(--surface-3)}
+.btn svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.btn.sm{padding:6px 10px;font-size:12px;border-radius:8px}
+.btn.primary{background:var(--text);color:#000;border-color:var(--text)}
+.btn.primary:hover{background:#d9d9d9}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--muted)}
+.btn.ghost:hover{color:var(--text);background:var(--surface-2)}
+.btn.danger{color:#fca5a5;background:rgba(248,113,113,.06);border-color:rgba(248,113,113,.22)}
+.btn.danger:hover{background:rgba(248,113,113,.14);border-color:rgba(248,113,113,.4)}
+.btn.success{color:#86efac;background:rgba(74,222,128,.06);border-color:rgba(74,222,128,.22)}
+.btn.success:hover{background:rgba(74,222,128,.14);border-color:rgba(74,222,128,.4)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+
+/* segmented filter */
+.seg{display:inline-flex;gap:4px;padding:4px;background:var(--surface);border:1px solid var(--line);border-radius:11px;margin-bottom:16px;flex-wrap:wrap}
+.seg button{padding:6px 14px;border-radius:8px;border:none;background:none;color:var(--muted);font-size:13px}
+.seg button:hover{color:var(--text)}
+.seg button.active{background:var(--surface-3);color:var(--text);font-weight:600}
+
+/* forms */
+.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;align-items:end}
+.field label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+.field .hint{font-size:11.5px;color:var(--dim);margin-top:5px}
+.toggle-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 0;border-bottom:1px solid var(--line)}
+.toggle-row:last-child{border-bottom:none}
+.toggle-row .lbl{font-size:13.5px}
+.toggle-row .lbl small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+
+/* user / purchase cards */
+.user{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin-bottom:12px}
+.user-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.user-head .name{font-weight:600}
+.purch{display:flex;align-items:center;gap:12px;padding:11px 12px;border:1px solid var(--line);border-radius:10px;margin-top:8px;background:#000}
+.purch .grow{flex:1;min-width:0}
+.purch .t{font-weight:500;overflow-wrap:anywhere}
+.purch .m{margin-top:5px;display:flex;flex-wrap:wrap;gap:6px}
+.empty{text-align:center;color:var(--muted);padding:36px 12px;border:1px dashed var(--line);border-radius:12px;font-size:13px}
+.spinner{display:inline-block;width:15px;height:15px;border:2px solid var(--line-2);border-top-color:var(--text);border-radius:50%;animation:spin .7s linear infinite;vertical-align:-3px}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* modal + confirm */
+.modal-wrap{position:fixed;inset:0;background:rgba(0,0,0,.75);display:none;align-items:center;justify-content:center;padding:18px;z-index:50}
+.modal-wrap.open{display:flex}
+.modal{background:var(--surface);border:1px solid var(--line-2);border-radius:18px;width:100%;max-width:560px;max-height:86vh;display:flex;flex-direction:column;animation:pop .18s ease-out}
+.modal.small{max-width:400px}
+@keyframes pop{from{transform:scale(.97);opacity:0}to{transform:none;opacity:1}}
+.modal-head{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:16px 18px;border-bottom:1px solid var(--line)}
+.modal-head b{font-weight:600}
+.modal-body{padding:18px;overflow-y:auto}
+.modal-foot{display:flex;justify-content:flex-end;gap:8px;padding:14px 18px;border-top:1px solid var(--line)}
+.confirm-icon{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;margin-bottom:12px;background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.22)}
+.confirm-icon svg{width:18px;height:18px;stroke:#fca5a5;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.confirm-title{font-weight:600;font-size:15px;margin-bottom:6px}
+.confirm-text{color:var(--muted);font-size:13px}
+
+/* toast */
+.toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,16px);background:var(--surface-3);border:1px solid var(--line-2);color:var(--text);padding:10px 16px;border-radius:12px;opacity:0;transition:.22s;z-index:60;max-width:90vw;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.6);pointer-events:none}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.toast.err{border-color:rgba(248,113,113,.35);color:#fecaca}
+
+@media (max-width:640px){
+  .brand{display:none}
+  .topbar{gap:8px;padding:0 10px}
+  .search button{padding:0 12px}
+  #clock{display:none}
+  main{padding:76px 12px 48px}
+  .row{flex-direction:column;align-items:stretch}
+  .row .right{align-items:flex-start}
+  .row .end{justify-content:flex-start}
+}
+.label-s{font-size:11.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.07em;margin-bottom:8px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.total-row{display:flex;justify-content:space-between;align-items:center;margin-top:16px;padding-top:14px;border-top:1px solid var(--line);font-size:15px}
+.total-row strong{font-size:18px}
+.conn{display:flex;align-items:center;gap:7px;padding:6px 11px;border:1px solid var(--line-2);border-radius:999px;font-size:12px;color:var(--muted);white-space:nowrap}
+.conn .dot{width:8px;height:8px;border-radius:50%;background:var(--bad);flex:none}
+.conn.on{color:var(--text)}
+.conn.on .dot{background:var(--ok);box-shadow:0 0 0 3px rgba(74,222,128,.18)}
+.kv{display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-top:1px solid var(--line);font-size:13.5px}
+.kv>div:first-child{color:var(--muted)}
+@media (max-width:640px){.conn-text{display:none}}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <button class="icon-btn" id="btn-back" title="Back" aria-label="Go back">
+    <svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>
+  </button>
+  <button class="icon-btn" id="btn-menu" title="Menu" aria-label="Open menu">
+    <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+  </button>
+  <div class="brand">Store</div>
+  <form class="search" id="search-form" autocomplete="off">
+    <input id="q" type="text" placeholder="Search user by ID or username, press Enter" inputmode="search">
+    <button type="submit">Search</button>
+  </form>
+  <div class="conn" id="conn" title="App status"><span class="dot"></span><span class="conn-text" id="conn-text">Checking…</span></div>
+  <div class="mono dim" id="clock"></div>
+  <button class="avatar" id="btn-avatar" title="Account" aria-label="Account">A</button>
+</header>
+
+<div class="menu" id="profile-menu">
+  <button data-act="open-setup">Add Bot / Setup</button>
+  <button data-act="open-admins">Admins</button>
+  <button data-act="refresh">Refresh</button>
+  <hr>
+  <button data-act="open-appupdate">App update</button>
+  <button data-act="update-code">Update code</button>
+  <button data-act="logout">Log out</button>
+  <button data-act="close-menu">Close</button>
+</div>
+
+<div class="overlay" id="overlay"></div>
+<aside class="drawer" id="drawer">
+  <div class="head">
+    <div class="logo">S</div>
+    <div><b>Store Dashboard</b><div class="muted" style="font-size:12px">Admin panel</div></div>
+  </div>
+  <div id="nav"></div>
+</aside>
+
+<main>
+  <div class="page-head"><h1 id="page-title">Dashboard</h1><p id="page-sub"></p></div>
+  <div id="body"></div>
+</main>
+
+<div class="modal-wrap" id="modal">
+  <div class="modal" id="modal-box">
+    <div class="modal-head"><b id="modal-title"></b><button class="icon-btn" data-act="close-modal" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="modal-body" id="modal-body"></div>
+    <div class="modal-foot" id="modal-foot" style="display:none"></div>
+  </div>
+</div>
+
+<script>
+/* ============ helpers ============ */
+const $ = s => document.querySelector(s);
+const enc = encodeURIComponent;
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const money = v => "₹" + (v ?? 0);
+const empty = msg => `<div class="empty">${esc(msg)}</div>`;
+const fmtSecs = s => { s = Math.max(0, +s || 0); return Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s"; };
+const ICON = {
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  alert: '<path d="M12 8v5M12 16.5v.5M10.3 3.9L2.6 17.2A2 2 0 004.3 20h15.4a2 2 0 001.7-2.8L13.7 3.9a2 2 0 00-3.4 0z"/>',
+  link: '<path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.4 3.2-5.5 6.5-5.5s5.9 2.1 6.5 5.5M16 4.5a3.5 3.5 0 010 7M18.5 14.8c1.7.7 2.8 2.6 3 5.2"/>',
+};
+const svg = (name, cls = "") => `<svg viewBox="0 0 24 24" class="${cls}">${ICON[name]}</svg>`;
+
+function toast(msg, type = "ok"){
+  const t = document.createElement("div");
+  t.className = "toast" + (type === "err" ? " err" : "");
+  t.textContent = msg;
+  document.body.appendChild(t);
+  requestAnimationFrame(() => t.classList.add("show"));
+  setTimeout(() => { t.classList.remove("show"); setTimeout(() => t.remove(), 250); }, 2600);
+}
+
+async function api(path, opts = {}){
+  const o = Object.assign({headers: {"Content-Type": "application/json"}}, opts);
+  if(o.body && typeof o.body !== "string") o.body = JSON.stringify(o.body);
+  const r = await fetch(path, o);
+  if(r.status === 401){ location.reload(); return new Promise(() => {}); }  // session ended, show login
+  let d = {};
+  try { d = await r.json(); } catch(e) {}
+  if(!r.ok) throw new Error(d.error || ("Request failed (" + r.status + ")"));
+  return d;
+}
+
+/* ============ confirm popup (replaces browser confirm) ============ */
+function confirmBox({title, text, okText = "Confirm", danger = true}){
+  return new Promise(resolve => {
+    openModal("", `
+      <div class="confirm-icon">${danger ? svg("alert") : svg("check")}</div>
+      <div class="confirm-title">${esc(title)}</div>
+      <div class="confirm-text">${esc(text)}</div>`, {small: true, foot: `
+      <button class="btn ghost" data-act="cancel-confirm">Cancel</button>
+      <button class="btn ${danger ? "danger" : "primary"}" data-act="ok-confirm">${esc(okText)}</button>`});
+    pendingConfirm = resolve;
+  });
+}
+let pendingConfirm = null;
+function settleConfirm(v){
+  if(pendingConfirm){ const r = pendingConfirm; pendingConfirm = null; r(v); }
+  closeModal();
+}
+
+/* ============ navigation ============ */
+const NAV = [
+  ["Overview", [["home", "Dashboard", "users"]]],
+  ["Sales", [["orders", "Orders", "check"], ["users", "Users & purchases", "users"], ["bans", "Ban list", "users"]]],
+  ["Store", [["courses", "Courses", "check"], ["delivery", "Post-purchase message", "check"], ["offers", "Offers", "check"], ["logs", "Channel logs", "check"]]],
+  ["Messaging", [["broadcast", "Broadcast", "check"], ["menu", "Menu & live feed", "check"], ["sms", "SMS pool & trigger", "check"]]],
+  ["System", [["setup", "Bot setup", "check"], ["appupdate", "App update", "check"], ["settings", "Bot settings", "check"]]],
+];
+const TITLES = {home: "Dashboard", orders: "Orders", users: "Users & purchases", courses: "Courses", offers: "Offers",
+  menu: "Menu & live feed", bans: "Ban list", delivery: "Post-purchase message", logs: "Channel logs", broadcast: "Broadcast", sms: "SMS pool & trigger", settings: "Bot settings", setup: "Bot setup", search: "Search"};
+const SUBS = {home: "Overview of today's store activity.", orders: "Approve or cancel payment requests.",
+  users: "Every user and the courses they bought.", courses: "Browse, inspect and remove packs.",
+  menu: "Bottom buttons in the bot and the public live purchase feed.", bans: "Block users by ID or @username, for a set time or forever.", delivery: "Text and buttons shown right after a payment.", offers: "Discount links for customers.", logs: "Channel join requests.", broadcast: "Message all users, and remove sent messages.",
+  sms: "Bank SMS pool and manual payment trigger.", settings: "Maintenance and auto-clean options.", setup: "MongoDB link, bot token, IDs and payment details. Saving restarts the bot."};
+
+function buildNav(){
+  $("#nav").innerHTML = NAV.map(([g, items]) =>
+    `<div class="nav-title">${g}</div>` +
+    items.map(([k, label]) => `<button class="nav-item" data-view="${k}">${label}</button>`).join("")
+  ).join("");
+}
+function highlightNav(v){
+  document.querySelectorAll(".nav-item").forEach(n => n.classList.toggle("active", n.dataset.view === v));
+}
+
+/* ============ screen templates ============ */
+const SHELL = {
+  appupdate: () => `<div id="list"></div>`,
+  home: () => `<div id="load-card"></div><div class="note">Search any user from the top bar to see their full purchase history.</div><div id="list"></div>`,
+  orders: () => `<div class="seg">${[["all","All"],["pending","Pending"],["completed","Completed"],["expired","Expired"]]
+      .map(([k, l]) => `<button data-of="${k}" class="${k === orderFilter ? "active" : ""}">${l}</button>`).join("")}</div><div class="toolbar" style="margin:12px 0"><button class="btn danger sm" data-act="clear-open">Clear open orders</button></div><div id="list"></div>`,
+  users: () => `<div class="note">Recent users and their courses. Use the search bar to find a specific user.</div><div id="list"></div>`,
+  courses: () => `<div class="note">Create new packs from the bot's Admin Panel (Packs & Batches). You can view and remove them here.</div><div id="list"></div>`,
+  offers: () => `<div class="card"><h3>Create offer</h3><p class="sub-h">Generates a discount link you can share.</p>
+    <div class="form-grid">
+      <div class="field"><label>Discount (%)</label><input id="off-disc" type="number" value="50"></div>
+      <div class="field"><label>Applies to</label><select id="off-tgt"><option value="all">All courses</option><option value="single">One course</option></select></div>
+      <div class="field"><label>Course ID (one course only)</label><input id="off-cid" placeholder="c_12345"></div>
+      <div class="field"><label>Max users (0 = unlimited)</label><input id="off-max" type="number" value="0"></div>
+      <div class="field"><label>Times per user (0 = unlimited)</label><input id="off-peruser" type="number" value="1"></div>
+      <div class="field"><label>Valid for (hours)</label><input id="off-hrs" type="number" value="24"></div>
+      <div><button class="btn primary" data-act="create-offer">Create offer</button></div>
+    </div></div><div id="list"></div>`,
+  logs: () => `<div id="list"></div>`,
+  broadcast: () => `<div class="card"><h3>New broadcast</h3><p class="sub-h">Sent to every user. HTML tags like &lt;b&gt; are supported.</p>
+    <textarea id="bc-msg" placeholder="Write your message…"></textarea>
+    <div style="margin-top:12px;display:flex;justify-content:flex-end"><button class="btn primary" data-act="send-broadcast">Send to all users</button></div></div>
+    <div class="card"><h3>Sent broadcasts</h3><p class="sub-h">Remove a broadcast from every user's chat. Telegram only allows deleting messages sent within the last 48 hours.</p><div id="list"></div></div>`,
+  sms: () => `<div class="card"><h3>Manual payment trigger</h3><p class="sub-h">If a bank SMS did not arrive, enter the exact amount (for example 50.01) and trigger it.</p>
+    <div class="form-grid"><div class="field"><label>Amount</label><input id="inj-amt" placeholder="50.01" inputmode="decimal"></div>
+    <div><button class="btn primary" data-act="inject">Trigger</button></div></div></div><div id="list"></div>`,
+  bans: () => `<div id="list"></div>`,
+  menu: () => `<div id="list"></div>`,
+  delivery: () => `<div id="list"></div>`,
+  settings: () => `<div id="list"></div>`,
+  setup: () => `<div id="list"></div>`,
+};
+
+/* ============ data ============ */
+let view = "home", orderFilter = "all", lastQuery = "";
+const cache = {};
+const cacheKey = (v = view) => v === "orders" ? "orders-" + orderFilter : v;
+
+const FETCH = {
+  home: () => api("/dashboard/api/overview"),
+  orders: () => api("/dashboard/api/orders?status=" + orderFilter),
+  users: () => api("/dashboard/api/users"),
+  courses: () => api("/dashboard/api/courses"),
+  offers: () => api("/dashboard/api/offers"),
+  logs: () => api("/dashboard/api/channel-logs"),
+  broadcast: () => api("/dashboard/api/broadcasts"),
+  sms: () => api("/dashboard/api/sms-pool"),
+  settings: () => api("/dashboard/api/system-settings"),
+  bans: () => api("/dashboard/api/bans"),
+  menu: () => api("/dashboard/api/menu-config"),
+  delivery: () => api("/dashboard/api/success-msg"),
+  setup: () => api("/dashboard/api/config"),
+  appupdate: () => api("/dashboard/api/app-update"),
+};
+
+function setListLoading(){
+  const l = $("#list");
+  if(l) l.innerHTML = `<div class="empty"><span class="spinner"></span></div>`;
+}
+
+// Show cached data instantly, then refresh quietly in the background.
+async function loadView(quiet = false){
+  const v = view, key = cacheKey(v);
+  if(cache[key] !== undefined) RENDER[v](cache[key]);
+  else if(!quiet) setListLoading();
+  try{
+    const data = await FETCH[v]();
+    if(view !== v || cacheKey(v) !== key) return;
+    cache[key] = data;
+    RENDER[v](data);
+  }catch(e){
+    if(!quiet) toast(e.message, "err");
+  }
+}
+
+const statCard = (k, v, target) => `<div class="stat" data-view="${target}"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`;
+
+function purchasesHtml(uid, list){
+  if(!list || !list.length) return `<div class="muted" style="font-size:13px;margin-top:10px">No courses purchased yet.</div>`;
+  return list.map(p => {
+    const ch = p.channel_name ? `<span class="pill">${esc(p.channel_name)}</span>` : `<span class="pill">Text pack</span>`;
+    const link = p.link && p.link.startsWith("http") ? `<a class="btn ghost sm" href="${esc(p.link)}" target="_blank" rel="noopener">Open</a>` : "";
+    return `<div class="purch"><div class="grow">
+        <div class="t">${esc(p.title)}</div>
+        <div class="m">${ch}<span class="pill mono">${esc(p.course_id)}</span>${p.date ? `<span class="pill">${esc(p.date)}</span>` : ""}</div>
+      </div>${link}
+      <button class="btn danger sm" data-act="rm-purchase" data-uid="${esc(uid)}" data-cid="${esc(p.course_id)}">${svg("trash")}Remove</button></div>`;
+  }).join("");
+}
+
+let loadPolling = false;
+const LOAD_COLOR = p => p < 50 ? "#22c55e" : p < 80 ? "#eab308" : "#ef4444";
+function loadRow(label, pct, extra){
+  const p = pct == null ? 0 : Math.min(100, pct);
+  return `<div style="margin:12px 0">
+    <div style="display:flex;justify-content:space-between;font-size:13px;gap:8px"><span>${esc(label)}</span><span class="mono">${pct == null ? "…" : pct.toFixed(1) + "%"}${extra ? " · " + esc(extra) : ""}</span></div>
+    <div style="background:var(--surface-3);border-radius:8px;height:10px;overflow:hidden;margin-top:6px"><div style="width:${p}%;height:100%;background:${LOAD_COLOR(p)};transition:width .5s,background .5s"></div></div></div>`;
+}
+function renderLoad(d){
+  if(!d.supported) return `<div class="card"><h3>Bot load</h3><p class="sub-h">Live load shows only when the bot runs on a Linux server (AWS, Azure or Render).</p></div>`;
+  const colors = {free: "#22c55e", light: "#84cc16", busy: "#eab308", heavy: "#ef4444", unknown: "#94a3b8"};
+  const names = {free: "FREE", light: "LIGHT", busy: "BUSY", heavy: "HEAVY", unknown: "MEASURING"};
+  const botMemPct = d.bot_mem_mb != null && d.mem_total_mb ? d.bot_mem_mb * 100 / d.mem_total_mb : null;
+  return `<div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <div><h3 style="margin:0">Bot load</h3><p class="sub-h" style="margin:4px 0 0">${esc(d.message)}</p></div>
+      <span class="pill" style="background:${colors[d.level] || "#94a3b8"};color:#000;font-weight:700">${names[d.level] || ""}</span></div>
+    <div style="margin-top:8px">
+      ${loadRow("Server CPU", d.cpu)}
+      ${loadRow("Server memory", d.mem, d.mem_used_mb != null ? d.mem_used_mb + " of " + d.mem_total_mb + " MB" : "")}
+      ${loadRow("Bot CPU", d.bot_cpu)}
+      ${loadRow("Bot memory", botMemPct, d.bot_mem_mb != null ? d.bot_mem_mb + " MB" : "")}
+    </div>
+    <p class="sub-h" style="margin-top:6px">Load (1 min): ${d.load1 != null ? d.load1 : "…"} · Updated ${esc(d.updated)} · refreshes every 5 seconds</p></div>`;
+}
+async function loadPoll(){
+  if(loadPolling) return;
+  loadPolling = true;
+  while(view === "home" && document.getElementById("load-card")){
+    try{
+      const d = await api("/dashboard/api/load");
+      const el = document.getElementById("load-card");
+      if(el) el.innerHTML = renderLoad(d);
+    }catch(e){ /* try again next round */ }
+    await new Promise(r => setTimeout(r, 5000));
+  }
+  loadPolling = false;
+}
+
+let feedPolling = false;
+function renderFeedJob(j){
+  if(!j || j.status === "idle") return `<div class="muted" style="font-size:13px">No sending in progress.</div>`;
+  const labels = {running: "Sending past purchases…", stopping: "Stopping…", done: "Finished", stopped: "Stopped", error: "Error"};
+  const pct = j.percent || 0;
+  const running = j.status === "running" || j.status === "stopping";
+  return `<div class="meta" style="margin-bottom:6px"><b>${esc(labels[j.status] || j.status)}</b> · ${j.done + j.failed} of ${j.total} (${pct}%) · sent ${j.done} · failed ${j.failed}${j.message ? " · " + esc(j.message) : ""}</div>
+    <div style="background:var(--surface-3);border-radius:8px;height:10px;overflow:hidden"><div style="width:${pct}%;height:100%;background:#3b82f6;transition:width .4s"></div></div>
+    ${running && j.status === "running" ? `<div style="display:flex;justify-content:flex-end;margin-top:10px"><button class="btn danger sm" data-act="stop-feed">Stop sending</button></div>` : ""}`;
+}
+async function pollFeedJob(){
+  const el = document.getElementById("feed-job");
+  if(!el) { feedPolling = false; return; }
+  if(feedPolling) return;
+  feedPolling = true;
+  try{
+    const j = await api("/dashboard/api/live-feed/status");
+    const box = document.getElementById("feed-job");
+    if(box) box.innerHTML = renderFeedJob(j);
+    if(box && (j.status === "running" || j.status === "stopping")) { feedPolling = false; setTimeout(pollFeedJob, 2000); return; }
+  }catch(e){ /* ignore, try again on next render */ }
+  feedPolling = false;
+}
+
+const RENDER = {
+  appupdate: c => {
+    if(!c.configured){
+      $("#list").innerHTML = `<div class="card"><h3>App update</h3><p class="sub-h">Bot setup में "GitHub repo" भरें (जैसे ravi/now-app), फिर यहाँ आएँ।</p></div>`;
+      return;
+    }
+    const status = c.available
+      ? `<span class="pill ok">New version ${esc(c.latest)} available</span>`
+      : c.latest
+        ? `<span class="pill">Up to date (latest ${esc(c.latest)})</span>`
+        : `<span class="pill warn">Could not read GitHub</span>`;
+    $("#list").innerHTML = `
+      <div class="card"><h3>App update</h3>
+        <p class="sub-h">${status}</p>
+        <div class="kv"><div>Repo</div><div class="mono">${esc(c.repo)}</div></div>
+        <div class="kv"><div>Installed on phone</div><div class="mono">${esc(c.installed || "not connected yet")}</div></div>
+        <div class="kv"><div>Latest on GitHub</div><div class="mono">${esc(c.latest || "—")}</div></div>
+        ${c.published ? `<div class="kv"><div>Published</div><div class="mono">${esc(c.published)}</div></div>` : ""}
+        ${c.error ? `<p class="sub-h" style="color:var(--bad)">${esc(c.error)}</p>` : ""}
+        ${c.notes ? `<div class="label-s" style="margin-top:14px">Release notes</div><pre class="mono" style="white-space:pre-wrap;margin:0;color:var(--muted)">${esc(c.notes)}</pre>` : ""}
+        <p class="sub-h" style="margin-top:14px">अपडेट दिखने पर ऐप को अगले एक मिनट में नोटिस मिल जाएगा। ऐप में Install दबाने पर Android की install screen खुलेगी।</p>
+        <div style="margin-top:14px;display:flex;justify-content:flex-end"><button class="btn primary" data-act="check-app-update">Check GitHub now</button></div>
+      </div>`;
+  },
+  home: d => {
+    $("#list").innerHTML = `<div class="stats">
+      ${statCard("Today's earnings", money(d.today_amount), "orders")}
+      ${statCard("Pending payments", d.active_pending, "orders")}
+      ${statCard("Unused SMS", d.pending_sms, "sms")}
+      ${statCard("Total sales", d.completed_total, "orders")}
+      ${statCard("Total users", d.total_users, "users")}
+      ${statCard("Expired QR", d.expired_total, "orders")}</div>`;
+  },
+
+  orders: list => {
+    $("#list").innerHTML = list.length ? list.map(x => {
+      const st = x.status === "PENDING" ? "state-pending" : x.status === "EXPIRED" ? "state-bad" : "state-ok";
+      const badge = x.status === "PENDING"
+        ? `<span class="pill warn" data-remain="${esc(x.remaining_seconds)}">${fmtSecs(x.remaining_seconds)} left</span>`
+        : `<span class="pill ${x.status === "EXPIRED" ? "bad" : "ok"}">${esc(x.method || x.status)}</span>`;
+      const acts = (x.status === "PENDING" || x.status === "EXPIRED")
+        ? `<button class="btn success sm" data-act="approve" data-id="${esc(x.order_id)}">${svg("check")}Approve</button>
+           <button class="btn danger sm" data-act="cancel" data-id="${esc(x.order_id)}">${svg("x")}Cancel</button>` : "";
+      return `<div class="row ${st}">
+        <div class="grow"><div class="title">${esc(x.user)} <span class="dim">·</span> <span class="mono muted">${esc(x.course_id)}</span></div>
+          <div class="meta mono">${esc(x.order_id)} · ${esc(x.created_at)}</div></div>
+        <div class="right"><div class="amount">₹${esc(x.amount)}</div><div class="end">${badge}${acts}</div></div></div>`;
+    }).join("") : empty("No orders in this list.");
+  },
+
+  users: list => {
+    $("#list").innerHTML = list.length ? list.map(u => `<div class="user">
+      <div class="user-head"><div><span class="name">@${esc(u.username || "none")}</span> <span class="mono dim">${esc(u.user_id)}</span></div>
+      <span class="pill">${u.purchases.length} course${u.purchases.length === 1 ? "" : "s"}</span></div>
+      ${purchasesHtml(u.user_id, u.purchases)}</div>`).join("") : empty("No users found.");
+  },
+
+  menu: c => {
+    const live = c.live || {};
+    const btns = c.buttons || [];
+    const actLabel = {my_orders: "Shows My Order List", link: "Opens a link", message: "Sends a message"};
+    const rows = btns.length ? btns.map((b, i) => `<div class="row">
+        <div class="grow"><div class="title">${esc(b.text)}</div>
+          <div class="meta">${esc(actLabel[b.action] || b.action)}${b.value ? " · " + esc(b.value) : ""}</div></div>
+        <div class="right"><div class="end"><button class="btn danger sm" data-act="menu-del" data-idx="${i}">${svg("trash")}Delete</button></div></div></div>`).join("") : empty("No buttons yet. Tap + Add button.");
+    $("#list").innerHTML = `
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <div><h3>Bottom menu buttons</h3><p class="sub-h" style="margin:0">These appear at the bottom of the bot chat. Customers see them after /start.</p></div>
+          <button class="btn primary" data-act="menu-add">+ Add button</button></div>
+        <div style="margin-top:12px">${rows}</div></div>
+      <div class="card"><h3>My Order List teaser</h3><p class="sub-h">One line shown at the bottom of My Order List. Leave it empty to hide it.</p>
+        <div class="field"><input id="menu-footer" value="${esc(c.footer)}"></div></div>
+      <div class="card"><h3>Live purchase feed</h3>
+        <p class="sub-h">Posts every new paid purchase to a public channel. It shows only the buyer's name, amount, channel name and date. There is no link to the buyer, so nobody can open a chat with them from the feed.</p>
+        <div class="toggle-row"><div class="lbl">Live feed on<small>Needs the channel ID below</small></div><input type="checkbox" id="live-on" ${live.enabled ? "checked" : ""}></div>
+        <div class="form-grid" style="margin-top:12px">
+          <div class="field"><label>Feed channel ID</label><input id="live-channel" placeholder="-1001234567890" value="${esc(live.channel_id)}"></div>
+          <div class="field"><label>Button text (under each post)</label><input id="live-share-text" value="${esc(live.share_text)}"></div>
+          <div class="field"><label>Button link (under each post)</label><input id="live-share-link" placeholder="https://t.me/+..." value="${esc(live.share_link)}"></div>
+        </div>
+        <div class="note" style="margin-top:12px"><b>Before turning this on:</b> add the bot as an <b>admin</b> of the feed channel, with permission to post messages. Use the channel ID (it starts with -100), not the invite link. When you save a new channel ID, all past purchases are sent to it automatically.</div>
+        <div id="feed-job" style="margin-top:14px"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:12px">
+          <button class="btn ghost" data-act="backfill-feed">Send past purchases again</button>
+          <button class="btn primary" data-act="save-menu">Save feed & teaser</button></div>
+      </div>`;
+    pollFeedJob();
+  },
+
+  bans: list => {
+    const rows = list.length ? list.map(b => `<div class="row state-bad">
+      <div class="grow"><div class="title">${b.username ? "@" + esc(b.username) : "No username"} <span class="mono dim">${b.user_id != null ? "· " + esc(b.user_id) : ""}</span></div>
+        <div class="meta">${b.permanent ? "Permanent" : "Until " + esc(b.until_text)} · banned ${esc(b.banned_at)}${b.reason ? " · " + esc(b.reason) : ""}</div></div>
+      <div class="right"><div class="end"><button class="btn sm" data-act="unban" data-target="${esc(b.user_id != null ? b.user_id : "@" + b.username)}">Unban</button></div></div></div>`).join("") : empty("No banned users.");
+    $("#list").innerHTML = `<div class="card"><h3>Ban a user</h3><p class="sub-h">Enter a numeric user ID or a @username. A banned user cannot use the bot or join channels.</p>
+      <div class="form-grid">
+        <div class="field"><label>User ID or @username</label><input id="ban-target" placeholder="123456789 or @username"></div>
+        <div class="field"><label>Duration</label><select id="ban-hours"><option value="1">1 hour</option><option value="24">24 hours</option><option value="168">7 days</option><option value="720">30 days</option><option value="perm" selected>Permanent</option></select></div>
+        <div><button class="btn danger" data-act="ban-add">Ban user</button></div>
+      </div></div>
+      <div class="card"><h3>Banned users</h3>${rows}</div>`;
+  },
+
+  delivery: c => {
+    const btnLines = (c.buttons || []).map(b => `${b.text} - ${b.url}`).join("\n");
+    $("#list").innerHTML = `
+      <div class="card"><h3>Message text</h3><p class="sub-h">Shown right after a payment is verified. HTML tags like &lt;b&gt; are supported.</p>
+        <div class="field"><label>Header</label><textarea id="dl-header">${esc(c.header)}</textarea></div>
+        <div class="field"><label>Text between header and body (optional)</label><textarea id="dl-between">${esc(c.between)}</textarea></div>
+        <div class="field"><label>Body (channel packs only)</label><textarea id="dl-body">${esc(c.body)}</textarea></div></div>
+      <div class="card"><h3>Main button (channel link)</h3><p class="sub-h">Opens the channel's join-request link. The link is never shown as plain text.</p>
+        <div class="toggle-row"><div class="lbl">Show main button<small>Turn off to hide it</small></div><input type="checkbox" id="dl-main-on" ${c.main_btn && c.main_btn.enabled === false ? "" : "checked"}></div>
+        <div class="form-grid" style="margin-top:12px">
+          <div class="field"><label>Button text</label><input id="dl-main-text" value="${esc(c.main_btn && c.main_btn.text)}"></div>
+        </div></div>
+      <div class="card"><h3>Extra buttons</h3><p class="sub-h">One per line: <code>Button text - https://link</code>. Use <code>close</code> as the link to make a button that only closes the message.</p>
+        <textarea id="dl-buttons" placeholder="Button text - https://example.com - blue">${esc(btnLines)}</textarea></div>
+      <div class="card"><h3>Request received message</h3><p class="sub-h">Sent after the join request is accepted. The earlier "send request" message is deleted.</p>
+        <div class="field"><label>Text</label><textarea id="dl-recv">${esc(c.received_text)}</textarea></div>
+        <div class="toggle-row"><div class="lbl">Show channel button<small>Uses the same channel link</small></div><input type="checkbox" id="dl-recv-on" ${c.received_btn && c.received_btn.enabled === false ? "" : "checked"}></div>
+        <div class="form-grid" style="margin-top:12px">
+          <div class="field"><label>Button text</label><input id="dl-recv-text" value="${esc(c.received_btn && c.received_btn.text)}"></div>
+        </div></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap"><button class="btn ghost" data-act="reset-delivery">Reset to default</button><button class="btn primary" data-act="save-delivery">Save message</button></div>`;
+  },
+
+  courses: list => {
+    $("#list").innerHTML = list.length ? list.map(c => `<div class="row">
+      <div class="grow"><div class="title">${esc(c.title || "Untitled")}</div>
+        <div class="meta mono">${esc(c.course_id)}${c.caption ? " · " + esc(c.caption) : ""}</div>
+        <div style="margin-top:8px"><span class="pill">${c.is_channel ? esc(c.channel_name || "Channel") : "Text / link"}</span></div></div>
+      <div class="right"><div class="amount">₹${esc(c.amount)}</div>
+        <div class="price-edit"><input class="price-in" type="number" min="1" step="0.01" value="${esc(c.amount)}"><button class="btn sm" data-act="save-price" data-id="${esc(c.course_id)}">Save price</button></div>
+        <div class="end">
+          <button class="btn sm" data-act="buyers" data-id="${esc(c.course_id)}" data-title="${esc(c.title || c.course_id)}">${svg("users")}Buyers</button>
+          <button class="btn danger sm" data-act="del-course" data-id="${esc(c.course_id)}">${svg("trash")}Delete</button>
+        </div></div></div>`).join("") : empty("No courses yet.");
+  },
+
+  offers: list => {
+    $("#list").innerHTML = list.length ? list.map(x => `<div class="row ${x.status === "Active" ? "state-ok" : "state-bad"}">
+      <div class="grow"><div class="title">${esc(x.discount)}% off <span class="mono dim">· ${esc(x.offer_code)}</span></div>
+        <div class="meta"><a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.link)}</a></div>
+        <div class="meta">Target: ${esc(x.target)}${x.course ? " (" + esc(x.course) + ")" : ""} · Used ${esc(x.used)}/${x.max == -1 ? "∞" : esc(x.max)} · Per user ${x.per_user == -1 ? "∞" : esc(x.per_user)} · Expires ${esc(x.expires)}</div></div>
+      <div class="right"><span class="pill ${x.status === "Active" ? "ok" : "bad"}">${esc(x.status)}</span>
+        <div class="end"><button class="btn danger sm" data-act="del-offer" data-id="${esc(x.offer_code)}">${svg("trash")}Delete</button></div></div></div>`).join("")
+      : empty("No offers yet.");
+  },
+
+  logs: list => {
+    $("#list").innerHTML = list.length ? list.map(x => `<div class="row ${x.status === "APPROVED" ? "state-ok" : "state-bad"}">
+      <div class="grow"><div class="title">${esc(x.first_name)} <span class="muted">@${esc(x.username)}</span></div>
+        <div class="meta mono">${esc(x.user_id)}</div>
+        <div class="meta">${esc(x.channel_name)} · Pack ${esc(x.course)} · ${esc(x.date)}</div></div>
+      <div class="right"><span class="pill ${x.status === "APPROVED" ? "ok" : "bad"}">${esc(x.status)}</span></div></div>`).join("")
+      : empty("No channel logs yet.");
+  },
+
+  broadcast: list => {
+    $("#list").innerHTML = list.length ? list.map(b => {
+      const msg = b.message || "";
+      const state = b.status === "SENDING" ? `<span class="pill warn">Sending</span>`
+        : b.removed ? `<span class="pill bad">Removed</span>` : `<span class="pill ok">Sent</span>`;
+      return `<div class="row">
+        <div class="grow"><div class="title" style="white-space:pre-wrap;font-weight:500">${esc(msg.slice(0, 160))}${msg.length > 160 ? "…" : ""}</div>
+          <div class="meta">${esc(b.created_at)} · ${esc(b.sent_count)} users</div></div>
+        <div class="right">${state}
+          <div class="end"><button class="btn danger sm" data-act="rm-broadcast" data-id="${esc(b.bid)}" ${b.removed || b.status !== "SENT" ? "disabled" : ""}>${svg("trash")}Remove from chats</button></div></div></div>`;
+    }).join("") : empty("No broadcasts sent yet.");
+  },
+
+  sms: list => {
+    $("#list").innerHTML = list.length ? list.map(x => `<div class="row state-pending">
+      <div class="grow"><div class="title">₹${esc(x.amount)}</div><div class="meta mono">${esc(x.preview)}</div></div>
+      <div class="right"><div class="meta">${esc(x.created_at)}</div></div></div>`).join("") : empty("No unused SMS in the pool.");
+  },
+
+  setup: c => {
+    const v = c.values || {}, boot = c.boot || {};
+    const row = ([k, label, desc, type = "text", cls = ""], value) => `<div class="field" style="grid-column:auto">
+        <label>${esc(label)}</label>
+        <input data-cfg="${k}" type="${type}" value="${esc(value)}" autocomplete="off" spellcheck="false" class="${cls}">
+        <div class="hint">${esc(desc)}</div></div>`;
+    const section = (title, sub, rows) => `<div class="card"><h3>${esc(title)}</h3><p class="sub-h">${esc(sub)}</p>
+        <div class="form-grid">${rows}</div></div>`;
+
+    const status = c.first_run
+      ? `<span class="pill warn">First setup: fill the sections below</span>`
+      : c.configured
+        ? `<span class="pill ok">Bot is configured</span>`
+        : `<span class="pill warn">Setup required, the bot is not running yet</span>`;
+    const codeCard = c.first_run
+      ? `<div class="card"><h3>Setup code</h3>
+          <p class="sub-h">Look at the terminal where bot.py is running. A 6-digit code is shown there. Type it here.</p>
+          <div class="field"><label>Setup code *</label><input data-cfg="SETUP_CODE" inputmode="numeric" autocomplete="off" class="mono"></div></div>`
+      : "";
+
+    const mongo = section("1. MongoDB database",
+      "Saved on the server file, so the bot can connect to your data. Change this only when you move to another database.",
+      [
+        row(["MONGO_URI", "MongoDB URL *", "Shown masked. Leave it as it is to keep the current one.", "text", "mono"], boot.MONGO_URI),
+        row(["MONGO_DB_NAME", "Database name", "Same name as your old database, so old data loads. Default: telegram_store_bot", "text", "mono"], boot.MONGO_DB_NAME),
+        row(["DASHBOARD_USERNAME", "Dashboard username", "Login name for this dashboard", "text", ""], boot.DASHBOARD_USERNAME),
+        row(["DASHBOARD_PASSWORD", "Dashboard password", "At least 8 characters. Leave empty to keep the current one.", "password", ""], ""),
+      ].join(""));
+
+    const bot = section("2. Bot details",
+      "Saved in your database. Saving restarts the bot.",
+      [
+        row(["BOT_TOKEN", "Bot token *", "From BotFather. Shown masked. Leave it as it is to keep the current token.", "text", "mono"], v.BOT_TOKEN),
+        row(["ADMIN_ID", "Owner Telegram ID *", "Your numeric Telegram ID. You are always an admin.", "text", ""], v.ADMIN_ID),
+        row(["DB_CHANNEL_ID", "Private channel / log group ID *", "Usually starts with -100. Add the bot there as admin first.", "text", ""], v.DB_CHANNEL_ID),
+      ].join(""));
+
+    const payment = section("3. Payment details",
+      "Shown to buyers on the payment screen and in the start menu.",
+      [
+        row(["MERCHANT_NAME", "Merchant name", "Shown on the UPI payment screen", "text", ""], v.MERCHANT_NAME),
+        row(["UPI_ID", "UPI ID *", "For example name@bank", "text", ""], v.UPI_ID),
+        row(["CHAT_LINK", "Contact link", "Optional. For example https://t.me/yourname", "text", ""], v.CHAT_LINK),
+        row(["INTERNATIONAL_LINK", "International payment link", "Optional", "text", ""], v.INTERNATIONAL_LINK),
+      ].join(""));
+
+    const timers = section("4. QR & order timers",
+      "How long a payment QR stays valid and how long old orders are kept.",
+      [
+        row(["QR_EXPIRY_MINUTES", "QR expiry (minutes)", "Default 10", "text", ""], v.QR_EXPIRY_MINUTES),
+        row(["ORDER_TTL_HOURS", "Order keep time (hours)", "Default 48", "text", ""], v.ORDER_TTL_HOURS),
+      ].join(""));
+
+    const pool = section("5. SMS pool",
+      "Bank SMS messages that wait to be matched with a payment.",
+      [
+        row(["SMS_POOL_TTL_HOURS", "SMS pool keep time (hours)", "Default 5", "text", ""], v.SMS_POOL_TTL_HOURS),
+      ].join(""));
+
+    const appStatus = c.app || {};
+    const appLine = appStatus.online
+      ? `<p class="sub-h" style="color:var(--ok)">✅ App connected: ${esc(appStatus.device || "Android")} · last seen ${esc(appStatus.last_seen)}</p>`
+      : appStatus.connected_ever
+        ? `<p class="sub-h" style="color:var(--warn)">⚪ App is offline. Last seen ${esc(appStatus.last_seen)}</p>`
+        : `<p class="sub-h">⚪ App not connected yet. Paste this link in the app and tap Save.</p>`;
+    const appUpd = section("6. App updates",
+      "Put the Android APK in your GitHub repo's Releases (tag like v1.1). The app is notified automatically.",
+      [
+        row(["APP_GITHUB_REPO", "GitHub repo", "Format owner/repo, for example ravi/now-app", "text", "mono"], v.APP_GITHUB_REPO),
+        row(["APP_GITHUB_TOKEN", "GitHub token (only for a private repo)", "Leave empty for a public repo. Shown masked.", "password", "mono"], v.APP_GITHUB_TOKEN),
+      ].join(""));
+    const hook = `<div class="card"><h3>7. SMS webhook</h3>
+        <p class="sub-h">Paste the link below into your SMS forwarding app. Change the secret and the link updates by itself.</p>
+        ${appLine}
+        <div class="field"><label>Webhook secret</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input data-cfg="SMS_HOOK_SECRET" id="wh-secret" value="${esc(v.SMS_HOOK_SECRET)}" autocomplete="off" spellcheck="false" class="mono" style="flex:1;min-width:200px">
+            <button class="btn" data-act="gen-secret" type="button">Generate</button></div>
+          <div class="hint">Leave empty and it is created automatically on Save. Use letters, numbers, - or _ (at least 12).</div></div>
+        <div class="field" style="margin-top:14px"><label>Webhook URL (copy this)</label>
+          <div style="display:flex;gap:8px"><input readonly id="wh-url" class="mono" style="font-size:12px" value="">
+            <button class="btn" data-act="copy-webhook" type="button" style="white-space:nowrap">Copy</button></div>
+          <div class="hint">Use your https:// address, not the http one. The link works after you Save.</div></div>
+      </div>`;
+
+    $("#list").innerHTML = `
+      ${codeCard}
+      <div class="card"><h3>Bot status</h3><p class="sub-h">${status}</p>
+        <p class="sub-h" style="margin:0">Fields marked * are required. After you save, the bot restarts by itself in a few seconds.</p></div>
+      ${mongo}${bot}${payment}${timers}${pool}${appUpd}${hook}
+      <div style="display:flex;justify-content:flex-end;margin:4px 0 24px"><button class="btn primary" data-act="save-config">Save and restart bot</button></div>`;
+
+    // Webhook link: builds itself as you type the secret
+    const base = c.webhook_base || "";
+    const sec = document.getElementById("wh-secret"), out = document.getElementById("wh-url");
+    const refreshUrl = () => {
+      const s = sec.value.trim();
+      out.value = s ? base + s : "Generate दबाएं या secret डालें";
+    };
+    sec.oninput = refreshUrl;
+    refreshUrl();
+  },
+
+  settings: c => {
+    const opt = (cur, list) => list.map(([v, l]) => `<option value="${v}" ${Number(cur) === v ? "selected" : ""}>${l}</option>`).join("");
+    const tgl = (key, label, desc, on) => `<div class="toggle-row"><div class="lbl">${label}<small>${desc}</small></div><input type="checkbox" data-setting="${key}" ${on ? "checked" : ""}></div>`;
+    $("#list").innerHTML = `
+      <div class="card"><h3>Maintenance mode</h3><p class="sub-h">Turn on to pause the bot for customers. Admins can still use it.</p>
+        ${tgl("maintenance", "Maintenance", "Customers see a maintenance message", c.maintenance)}</div>
+      <div class="card"><h3>Course auto-delete</h3><p class="sub-h">Content a customer opens is removed after this time.</p>
+        <div class="field"><select data-setting="course_timer_minutes">${opt(c.course_timer_minutes, [[0,"Off"],[5,"5 minutes"],[10,"10 minutes"],[20,"20 minutes"],[30,"30 minutes"]])}</select></div></div>
+      <div class="card"><h3>First order amount</h3><p class="sub-h">ON: the first order gets the exact price (₹100), then ₹100.01, ₹100.02 and so on. OFF: the first order gets ₹100.01.</p>
+        ${tgl("first_exact_amount", "Start from the exact price", "Applies to new orders from now on", c.first_exact_amount)}</div>
+      <div class="card"><h3>Order amount hold</h3><p class="sub-h">Paid or cancelled orders free their amount at once. An expired order keeps its amount this long, so a late payment can still be matched.</p>
+        <div class="field"><select data-setting="order_hold_hours">${opt(c.order_hold_hours, [[6,"6 hours"],[12,"12 hours (default)"],[24,"24 hours"],[48,"48 hours"]])}</select></div></div>
+      <div class="card"><h3>Chat auto-clear</h3><p class="sub-h">Clean up chats after a period of inactivity.</p>
+        <div class="field"><select data-setting="cleanup_seconds">${opt(c.cleanup_seconds, [[0,"Off"],[3600,"1 hour"],[43200,"12 hours"],[86400,"24 hours"],[172800,"48 hours"]])}</select></div>
+        <div style="margin-top:12px">
+          ${tgl("auto_del_promos", "Remove promos and menus", "Recommended", c.auto_del_promos)}
+          ${tgl("auto_del_broadcasts", "Remove broadcast messages", "Recommended", c.auto_del_broadcasts)}
+          ${tgl("auto_del_purchases", "Remove purchased links", "Customers lose old links from chat", c.auto_del_purchases)}
+        </div></div>
+      <div class="card"><h3>Content protection</h3><p class="sub-h">Stops customers from forwarding or saving course content.</p>
+        ${tgl("protect_content", "Protect course content", "Works right away, no restart needed", c.protect_content)}</div>
+      <div class="card"><h3>Clear chats now</h3><p class="sub-h">Removes promos and broadcasts from all chats immediately.</p>
+        <button class="btn danger" data-act="force-clear">${svg("trash")}Clear now</button></div>`;
+  },
+};
+
+/* ============ search ============ */
+function renderSearch(list){
+  if(!list.length){ $("#list").innerHTML = empty("No user found for this ID or username."); return; }
+  $("#list").innerHTML = list.map(u => {
+    const chips = (u.channels || []).length
+      ? u.channels.map(n => `<span class="pill">${esc(n)}</span>`).join("")
+      : `<span class="muted" style="font-size:13px">Not joined to any channel yet</span>`;
+    const rows = u.purchases.length
+      ? u.purchases.map(p => `<div class="purch"><div class="grow">
+          <div class="t">${esc(p.channel_name || p.title)}</div>
+          <div class="m"><span class="pill">${esc(p.date || "no date")}</span>${p.channel_name ? `<span class="pill">${esc(p.title)}</span>` : ""}<span class="pill mono">${esc(p.course_id)}</span></div>
+        </div>
+        <span class="mono" style="white-space:nowrap;align-self:center">${p.rate != null ? money(p.rate) : "—"}</span>
+        <button class="btn danger sm" data-act="rm-purchase" data-uid="${esc(u.user_id)}" data-cid="${esc(p.course_id)}">${svg("trash")}Remove</button></div>`).join("")
+      : `<div class="muted" style="font-size:13px;margin-top:10px">No purchases yet.</div>`;
+    return `<div class="user">
+      <div class="user-head"><div><span class="name">@${esc(u.username || "none")}</span> <span class="mono dim">${esc(u.user_id)}</span></div>
+        <span class="pill ${u.purchases.length ? "solid" : ""}">${u.purchases.length} purchase${u.purchases.length === 1 ? "" : "s"}</span></div>
+      <div style="margin-top:14px"><div class="label-s">Channels joined</div><div class="chips">${chips}</div></div>
+      <div style="margin-top:18px"><div class="label-s">Purchase history</div>${rows}</div>
+      <div class="total-row"><span>Total spent</span><strong>${money(u.total)}</strong></div>
+    </div>`;
+  }).join("");
+}
+
+async function doSearch(q, push = true){
+  q = (q || "").trim();
+  if(!q) return;
+  lastQuery = q;
+  if(push) pushState("#search=" + encodeURIComponent(q));
+  view = "search";
+  closeAll();
+  highlightNav(null);
+  $("#page-title").textContent = "Search";
+  $("#page-sub").textContent = "Results for “" + q + "”";
+  $("#body").innerHTML = `<div id="list"></div>`;
+  setListLoading();
+  try{
+    const d = await api("/dashboard/api/user-lookup?q=" + enc(q));
+    if(view === "search") renderSearch(d);
+  }catch(e){
+    if(view === "search") $("#list").innerHTML = empty(e.message);
+  }
+}
+
+/* ============ history: Back button and browser Back both work ============ */
+const pushState = hash => { if(location.hash !== hash) history.pushState({h: hash}, "", hash); };
+function routeFromHash(){
+  const h = decodeURIComponent(location.hash.replace(/^#/, ""));
+  if(h.startsWith("search=")){ doSearch(h.slice(7), false); return; }
+  go(TITLES[h] ? h : "home", false);
+}
+window.addEventListener("popstate", routeFromHash);
+
+function go(v, push = true){
+  view = v;
+  if(push) pushState("#" + v);
+  closeAll();
+  highlightNav(v);
+  $("#page-title").textContent = TITLES[v];
+  $("#page-sub").textContent = SUBS[v] || "";
+  $("#body").innerHTML = SHELL[v]();
+  loadView();
+  if(v === "home") loadPoll();
+}
+
+/* ============ actions ============ */
+const fadeRow = el => { const r = el && el.closest(".row, .purch"); if(r) r.classList.add("removing"); };
+const refresh = () => loadView(true);
+
+function openMenuAdd(keep){
+  const v = keep || {};
+  openModal("Add a bottom button", `
+      <div class="field"><label>1. Button name (with emoji)</label><input id="mb-name" placeholder="📋 Help" value="${esc(v.name||"")}"></div>
+      <div class="field"><label>2. Text the bot sends when tapped</label><textarea id="mb-value" placeholder="Type the message. Bold works with &lt;b&gt;bold&lt;/b&gt;.">${esc(v.text||"")}</textarea></div>
+      <div class="field"><label>3. Link buttons (optional)</label><textarea id="mb-links" placeholder="Join Channel - https://t.me/yourchannel" style="min-height:70px">${esc(v.links||"")}</textarea></div>
+      <p class="sub-h">One per line: <b>Button text - https://link</b>. Several lines = several buttons under the message. Leave empty for text only.</p>`,
+      {foot: `<button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn" data-act="menu-save-new" data-again="1">Save &amp; add another</button><button class="btn primary" data-act="menu-save-new">Save</button>`});
+}
+async function saveMenuButton(again){
+  const name = $("#mb-name").value.trim(), text = $("#mb-value").value.trim(), raw = $("#mb-links").value;
+  const keep = {name: $("#mb-name").value, text: $("#mb-value").value, links: raw};
+  if(!name) return toast("Enter a button name", "err");
+  if(!text) return toast("Enter the text the bot should send", "err");
+  const links = [];
+  for(const line of raw.split("\n").map(x => x.trim()).filter(Boolean)){
+    const i = line.lastIndexOf(" - ");
+    const lt = i > 0 ? line.slice(0, i).trim() : "", lu = i > 0 ? line.slice(i + 3).trim() : "";
+    if(!lt || !lu.startsWith("https://")) return toast("Each link line: Text - https://link", "err");
+    links.push({text: lt, url: lu});
+  }
+  if(links.length > 8) return toast("Maximum 8 link buttons per message", "err");
+  const list = ((cache.menu && cache.menu.buttons) || []).concat([{text: name, action: "message", value: text, links}]);
+  try{
+    await api("/dashboard/api/menu-config", {method: "POST", body: {buttons: list}});
+  }catch(e){ return toast(e.message || "Could not save", "err"); }
+  delete cache.menu; loadView(true);
+  if(again){ toast("Saved. Add the next one"); openMenuAdd(); }
+  else { closeModal(); toast("Button added"); }
+}
+
+const ACTIONS = {
+  "approve": async el => {
+    const ok = await confirmBox({title: "Approve this payment?", text: "The customer will receive the course immediately.", okText: "Approve", danger: false});
+    if(!ok) return;
+    fadeRow(el);
+    await api(`/dashboard/api/orders/${enc(el.dataset.id)}/approve`, {method: "POST"});
+    toast("Order approved"); refresh();
+  },
+  "cancel": async el => {
+    const ok = await confirmBox({title: "Cancel this order?", text: "The customer will be notified that the order was cancelled.", okText: "Cancel order"});
+    if(!ok) return;
+    fadeRow(el);
+    await api(`/dashboard/api/orders/${enc(el.dataset.id)}/cancel`, {method: "POST"});
+    toast("Order cancelled"); refresh();
+  },
+  "clear-open": async () => {
+    const ok = await confirmBox({title: "Clear all open orders?", text: "Every PENDING and EXPIRED order will be cancelled, so their amounts become free again. Completed orders are not touched and nothing is deleted.", okText: "Clear all"});
+    if(!ok) return;
+    const r = await api("/dashboard/api/orders/clear-open", {method: "POST"});
+    toast("Cleared " + (r.cleared || 0) + " open orders"); refresh();
+  },
+  "buyers": el => openBuyers(el.dataset.id, el.dataset.title),
+  "del-course": async el => {
+    const ok = await confirmBox({title: "Delete this course?", text: "This pack will be removed from the store. Existing buyers keep their access.", okText: "Delete"});
+    if(!ok) return;
+    fadeRow(el);
+    await api(`/dashboard/api/courses/${enc(el.dataset.id)}`, {method: "DELETE"});
+    toast("Course deleted"); refresh();
+  },
+  "save-price": async el => {
+    const amt = el.closest(".row").querySelector(".price-in").value.trim();
+    if(!amt || +amt <= 0) return toast("Enter a price above 0", "err");
+    await api(`/dashboard/api/courses/${enc(el.dataset.id)}/price`, {method: "POST", body: {amount: amt}});
+    toast("Price updated"); delete cache.courses; loadView(true);
+  },
+  "ban-add": async () => {
+    const target = $("#ban-target").value.trim();
+    if(!target) return toast("Enter a user ID or @username", "err");
+    const h = $("#ban-hours").value;
+    const ok = await confirmBox({title: "Ban this user?", text: "They will not be able to use the bot or join channels until the ban ends.", okText: "Ban user"});
+    if(!ok) return;
+    await api("/dashboard/api/bans", {method: "POST", body: {target, hours: h === "perm" ? null : +h}});
+    toast("User banned"); refresh();
+  },
+  "unban": async el => {
+    const ok = await confirmBox({title: "Unban this user?", text: "They can use the bot and join channels again.", okText: "Unban", danger: false});
+    if(!ok) return;
+    fadeRow(el);
+    await api("/dashboard/api/bans/remove", {method: "POST", body: {target: el.dataset.target}});
+    toast("User unbanned"); refresh();
+  },
+  "save-delivery": async () => {
+    const parseBtns = txt => txt.split("\n").map(l => l.trim()).filter(Boolean).map(l => {
+      const p = l.split(" - ").map(s => s.trim());
+      if(p.length >= 3 && ["green", "red", "blue"].includes(p[p.length - 1].toLowerCase())) p.pop();
+      return {text: p.slice(0, -1).join(" - "), url: p[p.length - 1] || ""};
+    });
+    const body = {
+      header: $("#dl-header").value, between: $("#dl-between").value, body: $("#dl-body").value,
+      main_btn: {enabled: $("#dl-main-on").checked, text: $("#dl-main-text").value},
+      buttons: parseBtns($("#dl-buttons").value),
+      received_text: $("#dl-recv").value,
+      received_btn: {enabled: $("#dl-recv-on").checked, text: $("#dl-recv-text").value},
+    };
+    await api("/dashboard/api/success-msg", {method: "POST", body});
+    toast("Message saved"); delete cache.delivery; loadView(true);
+  },
+  "reset-delivery": async () => {
+    const ok = await confirmBox({title: "Reset to default?", text: "The post-purchase message goes back to the standard text and buttons.", okText: "Reset"});
+    if(!ok) return;
+    await api("/dashboard/api/success-msg", {method: "POST", body: {reset: true}});
+    toast("Reset done"); delete cache.delivery; loadView(true);
+  },
+  "menu-add": () => openMenuAdd(),
+  "menu-save-new": async el => { await saveMenuButton(el.dataset.again === "1"); },
+  "menu-del": async el => {
+    const ok = await confirmBox({title: "Delete this button?", text: "Customers will no longer see it in the bot menu.", okText: "Delete"});
+    if(!ok) return;
+    fadeRow(el);
+    const list = ((cache.menu && cache.menu.buttons) || []).filter((_, i) => i !== +el.dataset.idx);
+    await api("/dashboard/api/menu-config", {method: "POST", body: {buttons: list}});
+    toast("Button deleted"); delete cache.menu; loadView(true);
+  },
+  "save-menu": async () => {
+    const body = {
+      footer: $("#menu-footer").value,
+      live: {enabled: $("#live-on").checked, channel_id: $("#live-channel").value.trim(),
+             share_text: $("#live-share-text").value, share_link: $("#live-share-link").value.trim()},
+    };
+    const r = await api("/dashboard/api/menu-config", {method: "POST", body});
+    toast(r && r.backfill === "started" ? "Saved. Past purchases are being sent to the feed." : "Saved");
+    delete cache.menu; loadView(true);
+  },
+  "backfill-feed": async () => {
+    const ok = await confirmBox({title: "Send past purchases to the feed?", text: "Every purchase that has not been posted yet goes to the feed channel, one by one. You can stop it any time.", okText: "Start", danger: false});
+    if(!ok) return;
+    await api("/dashboard/api/live-feed/backfill", {method: "POST"});
+    toast("Sending started"); feedPolling = false; pollFeedJob();
+  },
+  "stop-feed": async () => {
+    await api("/dashboard/api/live-feed/stop", {method: "POST"});
+    toast("Stopping after the current message"); feedPolling = false; pollFeedJob();
+  },
+  "create-offer": async () => {
+    const max = +$("#off-max").value, pu = +$("#off-peruser").value;
+    await api("/dashboard/api/offers", {method: "POST", body: {
+      discount: $("#off-disc").value, target_type: $("#off-tgt").value, course_id: $("#off-cid").value.trim(),
+      max_users: max === 0 ? -1 : max, per_user_limit: pu === 0 ? -1 : pu, hours: $("#off-hrs").value,
+    }});
+    toast("Offer created"); loadView(true);
+  },
+  "del-offer": async el => {
+    const ok = await confirmBox({title: "Delete this offer?", text: "The link will stop working immediately.", okText: "Delete"});
+    if(!ok) return;
+    fadeRow(el);
+    await api(`/dashboard/api/offers/${enc(el.dataset.id)}`, {method: "DELETE"});
+    toast("Offer deleted"); refresh();
+  },
+  "inject": async () => {
+    const amt = $("#inj-amt").value.trim();
+    if(!amt) throw new Error("Enter an amount");
+    const d = await api("/dashboard/api/inject-sms", {method: "POST", body: {amount: amt}});
+    toast("Result: " + d.result); loadView(true);
+  },
+  "send-broadcast": async () => {
+    const msg = $("#bc-msg").value.trim();
+    if(!msg) throw new Error("Message is empty");
+    const ok = await confirmBox({title: "Send to all users?", text: "This message will be delivered to every user of the bot.", okText: "Send", danger: false});
+    if(!ok) return;
+    await api("/dashboard/api/broadcast", {method: "POST", body: {message: msg}});
+    $("#bc-msg").value = "";
+    toast("Broadcast started");
+    loadView(true);
+    setTimeout(() => { if(view === "broadcast") loadView(true); }, 6000);
+  },
+  "rm-broadcast": async el => {
+    const ok = await confirmBox({title: "Remove this broadcast?", text: "It will be deleted from every user's chat. This cannot be undone.", okText: "Remove"});
+    if(!ok) return;
+    await api(`/dashboard/api/broadcasts/${enc(el.dataset.id)}`, {method: "DELETE"});
+    toast("Removing from chats…"); loadView(true);
+  },
+  "rm-purchase": async el => {
+    const ok = await confirmBox({title: "Remove this purchase?", text: "The customer will lose the ability to join this channel. Members already inside stay in the channel.", okText: "Remove"});
+    if(!ok) return;
+    await api("/dashboard/api/purchases", {method: "DELETE", body: {user_id: el.dataset.uid, course_id: el.dataset.cid}});
+    toast("Purchase removed");
+    const row = el.closest(".purch"); if(row) row.remove();
+    if(view === "search") doSearch(lastQuery); else loadView(true);
+  },
+  "force-clear": async () => {
+    const ok = await confirmBox({title: "Clear chats now?", text: "Promos and broadcasts will be removed from all user chats.", okText: "Clear"});
+    if(!ok) return;
+    await api("/dashboard/api/force-clear-chats", {method: "POST", body: {del_promos: true, del_broadcasts: true, del_purchases: false}});
+    toast("Clearing started");
+  },
+  "save-config": async () => {
+    const body = {};
+    document.querySelectorAll("[data-cfg]").forEach(i => { body[i.dataset.cfg] = i.value; });
+    const r = await api("/dashboard/api/config", {method: "POST", body});
+    const f = r.found || {};
+    toast(`Old data found: ${f.courses||0} courses, ${f.users||0} users, ${f.purchases||0} purchases, ${f.orders||0} orders. Bot is restarting.`);
+    setTimeout(() => location.reload(), 6000);
+  },
+  "copy-webhook": async el => {
+    const v = el.closest(".field").querySelector("input").value;
+    try { await navigator.clipboard.writeText(v); toast("Webhook URL copied"); }
+    catch(e) { toast("Copy failed, select the text and copy it manually", "err"); }
+  },
+  "open-setup": () => { closeMenu(); go("setup"); },
+  "gen-secret": () => {
+    const a = new Uint8Array(24);
+    crypto.getRandomValues(a);
+    const s = btoa(String.fromCharCode(...a)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const inp = document.getElementById("wh-secret");
+    inp.value = s;
+    inp.dispatchEvent(new Event("input"));
+    toast("New secret generated. Save to use it.");
+  },
+  "update-code": async () => {
+    closeMenu();
+    const ok = await confirmBox({title: "Update code from GitHub?",
+      text: "The server will run git pull and restart the bot. Takes about 10 to 30 seconds.", okText: "Update", danger: false});
+    if(!ok) return;
+    try {
+      const r = await api("/dashboard/api/update-code", {method: "POST"});
+      toast(r.message || "Done");
+      if(r.status === "updated") setTimeout(() => location.reload(), 10000);
+    } catch(e) {
+      toast(e.message, "err");
+    }
+  },
+  "open-appupdate": () => { closeMenu(); go("appupdate"); },
+  "check-app-update": async () => {
+    try {
+      await api("/dashboard/api/app-update?check=1");
+      toast("Checked GitHub");
+    } catch(e) {
+      toast(e.message, "err");
+    }
+    loadView(true);
+  },
+  "logout": async () => {
+    closeMenu();
+    try { await fetch("/dashboard/logout", {method: "POST"}); } catch(e) {}
+    location.reload();
+  },
+  "open-admins": () => { closeMenu(); openAdmins(); },
+  "refresh": () => {
+    closeMenu();
+    if(view === "search") doSearch(lastQuery); else loadView();
+    toast("Refreshed");
+  },
+  "close-menu": () => closeMenu(),
+  "close-modal": () => { pendingConfirm && settleConfirm(false); closeModal(); },
+  "cancel-confirm": () => settleConfirm(false),
+  "ok-confirm": () => settleConfirm(true),
+  "add-admin": async () => {
+    const v = $("#adm-id").value.trim();
+    if(!v) throw new Error("Enter a Telegram user ID");
+    await api("/dashboard/api/admins", {method: "POST", body: {user_id: v}});
+    $("#adm-id").value = "";
+    toast("Admin added"); loadAdmins();
+  },
+  "del-admin": async el => {
+    const ok = await confirmBox({title: "Remove this admin?", text: "They will lose access to the admin panel immediately.", okText: "Remove"});
+    if(!ok) return;
+    await api(`/dashboard/api/admins/${enc(el.dataset.id)}`, {method: "DELETE"});
+    toast("Admin removed"); loadAdmins();
+  },
+};
+
+document.addEventListener("click", async e => {
+  const nav = e.target.closest("[data-view]");
+  if(nav){ go(nav.dataset.view); return; }
+
+  const seg = e.target.closest("[data-of]");
+  if(seg){
+    orderFilter = seg.dataset.of;
+    document.querySelectorAll("[data-of]").forEach(b => b.classList.toggle("active", b === seg));
+    loadView();
+    return;
+  }
+
+  const act = e.target.closest("[data-act]");
+  if(!act) return;
+  const fn = ACTIONS[act.dataset.act];
+  if(!fn) return;
+  try { await fn(act); }
+  catch(err){ toast(err.message, "err"); }
+});
+
+/* settings save instantly on change */
+document.addEventListener("change", async e => {
+  const el = e.target.closest("[data-setting]");
+  if(!el) return;
+  const get = k => { const x = document.querySelector(`[data-setting="${k}"]`); return x ? (x.type === "checkbox" ? x.checked : x.value) : undefined; };
+  try{
+    await api("/dashboard/api/system-settings", {method: "POST", body: {
+      maintenance: get("maintenance"), cleanup_seconds: get("cleanup_seconds"),
+      auto_del_promos: get("auto_del_promos"), auto_del_broadcasts: get("auto_del_broadcasts"),
+      auto_del_purchases: get("auto_del_purchases"), protect_content: get("protect_content"), course_timer_minutes: get("course_timer_minutes"), order_hold_hours: get("order_hold_hours"), first_exact_amount: get("first_exact_amount"),
+    }});
+    delete cache.settings;
+    toast("Settings saved");
+  }catch(err){ toast(err.message, "err"); }
+});
+
+/* ============ modal ============ */
+function openModal(title, html, opts = {}){
+  $("#modal-title").textContent = title;
+  $("#modal-body").innerHTML = html;
+  const foot = $("#modal-foot");
+  foot.innerHTML = opts.foot || "";
+  foot.style.display = opts.foot ? "flex" : "none";
+  $("#modal-box").classList.toggle("small", !!opts.small);
+  // confirm popup has no header title; hide the empty header
+  $("#modal-title").parentElement.style.display = title ? "flex" : "none";
+  $("#modal").classList.add("open");
+}
+function closeModal(){ $("#modal").classList.remove("open"); }
+
+function openAdmins(){
+  openModal("Admins", `
+    <div class="field"><label>Add an admin by Telegram user ID</label>
+      <div style="display:flex;gap:8px"><input id="adm-id" placeholder="e.g. 123456789" inputmode="numeric">
+      <button class="btn primary" data-act="add-admin" style="white-space:nowrap">Add admin</button></div>
+      <div class="hint">The person must send /start to the bot once before they can open the panel.</div></div>
+    <div id="adm-list" style="margin-top:18px"><div class="empty"><span class="spinner"></span></div></div>`);
+  loadAdmins();
+}
+async function loadAdmins(){
+  try{
+    const d = await api("/dashboard/api/admins");
+    $("#adm-list").innerHTML =
+      `<div class="row"><div class="grow"><div class="title">Owner</div><div class="meta mono">${esc(d.owner_id)}</div></div><span class="pill solid">Permanent</span></div>` +
+      (d.admins.length ? d.admins.map(a => `<div class="row">
+          <div class="grow"><div class="title">Admin</div><div class="meta mono">${esc(a.user_id)} · added ${esc(a.added_at)}</div></div>
+          <button class="btn danger sm" data-act="del-admin" data-id="${esc(a.user_id)}">${svg("trash")}Remove</button></div>`).join("")
+        : empty("No additional admins yet."));
+  }catch(e){ $("#adm-list").innerHTML = empty(e.message); }
+}
+
+async function openBuyers(id, title){
+  openModal("Buyers · " + title, `<div class="empty"><span class="spinner"></span></div>`);
+  try{
+    const d = await api(`/dashboard/api/courses/${enc(id)}/buyers`);
+    $("#modal-body").innerHTML = d.buyers.length ? d.buyers.map(b => `<div class="row">
+        <div class="grow"><div class="title">${esc(b.user)}</div><div class="meta mono">${esc(b.user_id)} · ${esc(b.purchased_at || "")}</div></div>
+        <div class="right"><div class="amount">₹${esc(b.amount)}</div>
+          <div class="end"><span class="pill">${esc(b.method || "")}</span>
+          ${d.is_channel ? `<span class="pill ${b.channel_joined ? "ok" : "warn"}">${b.channel_joined ? "Joined" : "Not joined"}</span>` : ""}</div></div></div>`).join("")
+      : empty("No buyers yet.");
+  }catch(e){ $("#modal-body").innerHTML = empty(e.message); }
+}
+
+/* ============ top bar + side panel ============ */
+const openDrawer = () => { $("#drawer").classList.add("open"); $("#overlay").classList.add("show"); };
+const closeDrawer = () => { $("#drawer").classList.remove("open"); $("#overlay").classList.remove("show"); };
+const closeMenu = () => $("#profile-menu").classList.remove("open");
+const closeAll = () => { closeDrawer(); closeMenu(); };
+
+$("#btn-menu").onclick = openDrawer;
+$("#btn-back").onclick = () => history.back();
+$("#overlay").onclick = closeDrawer;
+$("#btn-avatar").onclick = e => { e.stopPropagation(); $("#profile-menu").classList.toggle("open"); };
+$("#search-form").onsubmit = e => { e.preventDefault(); doSearch($("#q").value); };
+$("#modal").addEventListener("click", e => { if(e.target.id === "modal"){ if(pendingConfirm) settleConfirm(false); else closeModal(); } });
+
+document.addEventListener("click", e => {
+  if(!e.target.closest("#profile-menu") && !e.target.closest("#btn-avatar")) closeMenu();
+});
+document.addEventListener("keydown", e => {
+  if(e.key === "Escape"){ if(pendingConfirm) settleConfirm(false); closeAll(); closeModal(); }
+  const tag = document.activeElement.tagName;
+  if(e.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA"){ e.preventDefault(); $("#q").focus(); }
+});
+
+/* ============ timers (kept light to save server cost) ============ */
+setInterval(() => {
+  $("#clock").textContent = new Date().toLocaleTimeString("en-IN", {hour: "2-digit", minute: "2-digit"});
+  document.querySelectorAll("[data-remain]").forEach(el => {
+    const s = Math.max(0, (+el.dataset.remain) - 1);
+    el.dataset.remain = s;
+    el.textContent = fmtSecs(s) + " left";
+  });
+}, 1000);
+// Only Dashboard and Orders auto-refresh, every 30 s, and never while the tab is hidden.
+setInterval(() => {
+  if(!document.hidden && (view === "home" || view === "orders")) loadView(true);
+}, 30000);
+
+/* ============ app connection icon (top bar) ============ */
+async function refreshConn(){
+  try{
+    const s = await api("/dashboard/api/app-status");
+    const el = $("#conn");
+    el.classList.toggle("on", !!s.online);
+    let text = s.online ? "App online" : (s.connected_ever ? "App offline" : "App not connected");
+    if(s.online && s.pending) text += " · " + s.pending + " pending";
+    $("#conn-text").textContent = text;
+    el.title = s.connected_ever ? ("Device: " + (s.device || "—") + " · Last seen: " + s.last_seen) : "App has not connected yet";
+  }catch(e){}
+}
+refreshConn();
+setInterval(() => { if(!document.hidden) refreshConn(); }, 30000);
+
+buildNav();
+api("/dashboard/api/config")
+  .then(c => { if(location.hash) routeFromHash(); else go(c.configured ? "home" : "setup", false); })
+  .catch(() => routeFromHash());
+</script>
+</body>
+</html>
+"""  # Dashboard की पूरी screen (ये bot.py के अंदर ही है, अलग file की ज़रूरत नहीं)
+
+@app.route("/dashboard/api/admins", methods=["GET", "POST"])
+@require_auth
+def api_admins():
+    """Dashboard से Telegram ID डालो → वो user admin बन जाता है (Owner ENV वाला ही रहेगा)"""
+    if request.method == "POST":
+        raw = str((request.json or {}).get("user_id", "")).strip()
+        if not re.fullmatch(r"\d{5,15}", raw):
+            return jsonify({"error": "Enter a valid numeric Telegram ID (e.g. 123456789)"}), 400
+        uid = int(raw)
+        if uid == ADMIN_ID:
+            return jsonify({"error": "This ID is the owner and is already an admin."}), 400
+        admins_col.update_one({"user_id": uid}, {"$set": {"user_id": uid, "added_at": get_ist_time(), "added_by": "dashboard"}}, upsert=True)
+        refresh_admin_cache()
+        try: orig_send_message(uid, "🎉 <b>You are now an admin of this bot!</b>\nSend /start to open the Admin Panel.", parse_mode="HTML")
+        except Exception: pass
+        return jsonify({"status": "success"})
+
+    out = [{"user_id": a.get("user_id"), "added_at": a.get("added_at", "")} for a in admins_col.find().sort("_id", 1)]
+    return jsonify({"owner_id": ADMIN_ID, "admins": out})
+
+@app.route("/dashboard/api/admins/<int:uid>", methods=["DELETE"])
+@require_auth
+def api_delete_admin(uid):
+    if uid == ADMIN_ID: return jsonify({"error": "The owner cannot be removed"}), 400
+    admins_col.delete_one({"user_id": uid})
+    refresh_admin_cache()
+    return jsonify({"status": "success"})
+
+def _mask(v):
+    v = str(v or "")
+    if len(v) <= 10: return "•" * len(v)
+    return v[:6] + "••••••" + v[-4:]
+
+@app.before_request
+def _gate_until_setup():
+    """Setup पूरा न होने तक बाकी routes बंद रहते हैं (सिर्फ़ dashboard page और config खुले रहते हैं)"""
+    if BOT_CONFIGURED: return None
+    p = request.path
+    if p in ("/dashboard", "/dashboard/login", "/dashboard/logout", "/dashboard/icon.svg", "/dashboard/manifest.json") or p.startswith("/dashboard/api/config"):
+        return None
+    if p.startswith("/dashboard"):
+        return jsonify({"error": "Setup is not complete yet. Open 'Add Bot / Setup' and save.", "setup_required": True}), 503
+    if p.startswith("/sms-webhook/"):
+        return "Setup pending", 503
+    return None
+
+def _boot_public():
+    """Dashboard में दिखने वाली boot values: MongoDB link masked रहता है, password कभी नहीं दिखता"""
+    return {
+        "MONGO_URI": _mask(MONGO_URI),
+        "MONGO_DB_NAME": MONGO_DB_NAME,
+        "DASHBOARD_USERNAME": DASHBOARD_USERNAME,
+        "DASHBOARD_PASSWORD": "",
+    }
+
+def _check_mongo(uri, name):
+    """नए MongoDB link को जाँचता है। ठीक हो तो उस database का object लौटाता है।"""
+    client = pymongo.MongoClient(uri, serverSelectionTimeoutMS=8000)
+    client.admin.command("ping")
+    return client.get_database(name)
+
+@app.route("/dashboard/api/config", methods=["GET", "POST"])
+@require_auth
+def api_config():
+    if request.method == "GET":
+        if not DASHBOARD_PASSWORD:
+            return jsonify({"configured": False, "first_run": True, "webhook_url": "",
+                            "webhook_base": request.host_url.rstrip("/") + "/sms-webhook/",
+                            "values": dict(BOT_CONFIG_KEYS), "boot": _boot_public()})
+        cfg = load_bot_config()
+        secret = cfg.get("SMS_HOOK_SECRET", "")
+        return jsonify({
+            "configured": BOT_CONFIGURED,
+            "first_run": False,
+            "webhook_url": (request.host_url.rstrip("/") + "/sms-webhook/" + secret) if secret else "",
+            "webhook_base": request.host_url.rstrip("/") + "/sms-webhook/",
+            "values": {
+                "BOT_TOKEN": _mask(cfg.get("BOT_TOKEN", "")),
+                "ADMIN_ID": cfg.get("ADMIN_ID", ""),
+                "DB_CHANNEL_ID": cfg.get("DB_CHANNEL_ID", ""),
+                "UPI_ID": cfg.get("UPI_ID", ""),
+                "MERCHANT_NAME": cfg.get("MERCHANT_NAME", ""),
+                "SMS_HOOK_SECRET": secret,
+                "CHAT_LINK": cfg.get("CHAT_LINK", ""),
+                "INTERNATIONAL_LINK": cfg.get("INTERNATIONAL_LINK", ""),
+                "QR_EXPIRY_MINUTES": cfg.get("QR_EXPIRY_MINUTES", "10"),
+                "STALE_ORDER_HOURS": cfg.get("STALE_ORDER_HOURS", "24"),
+                "SMS_POOL_TTL_HOURS": cfg.get("SMS_POOL_TTL_HOURS", "5"),
+                "ORDER_TTL_HOURS": cfg.get("ORDER_TTL_HOURS", "48"),
+                "APP_GITHUB_REPO": cfg.get("APP_GITHUB_REPO", ""),
+                "APP_GITHUB_TOKEN": _mask(cfg.get("APP_GITHUB_TOKEN", "")),
+            },
+            "boot": _boot_public(),
+            "app": _app_status_public(),
+        })
+
+    d = request.get_json(silent=True) or {}
+    if not DASHBOARD_PASSWORD and str(d.get("SETUP_CODE", "")).strip() != SETUP_CODE:
+        return jsonify({"error": "Setup code गलत है। Terminal में दिखा 6-digit code डालें।"}), 403
+
+    # ---- 1. MongoDB + dashboard login (boot file में जाते हैं) ----
+    boot_new = {}
+    uri = str(d.get("MONGO_URI") or "").strip()
+    if uri and "•" not in uri:
+        if not re.match(r"^mongodb(\+srv)?://\S+$", uri):
+            return jsonify({"error": "MongoDB URL 'mongodb://' या 'mongodb+srv://' से शुरू होना चाहिए।"}), 400
+    else:
+        uri = MONGO_URI
+    if not uri:
+        return jsonify({"error": "MongoDB URL भरें।"}), 400
+    boot_new["MONGO_URI"] = uri  # हमेशा सेव, ताकि boot file अपने-आप पूरी रहे
+
+    name = str(d.get("MONGO_DB_NAME") or "").strip() or MONGO_DB_NAME
+    if not re.fullmatch(r"[A-Za-z0-9_\-]{1,63}", name):
+        return jsonify({"error": "Database name में सिर्फ़ letters, numbers, - या _ हों।"}), 400
+    boot_new["MONGO_DB_NAME"] = name
+
+    uname = str(d.get("DASHBOARD_USERNAME") or "").strip() or DASHBOARD_USERNAME
+    boot_new["DASHBOARD_USERNAME"] = uname
+
+    pw = str(d.get("DASHBOARD_PASSWORD") or "")
+    if pw:
+        if len(pw) < 8 or pw == "changeme123":
+            return jsonify({"error": "Dashboard password कम से कम 8 अक्षर का हो।"}), 400
+        boot_new["DASHBOARD_PASSWORD"] = pw
+    if not (pw or DASHBOARD_PASSWORD):
+        return jsonify({"error": "Dashboard password भरें।"}), 400
+    boot_new["DASHBOARD_PASSWORD"] = pw or DASHBOARD_PASSWORD
+
+    try:
+        target_db = _check_mongo(uri, name)
+    except Exception as e:
+        return jsonify({"error": "MongoDB से connect नहीं हो पा रहा। URL और password जाँचें, और Atlas में Network Access सही है या नहीं देखें. (" + str(e)[:160] + ")"}), 400
+
+    # पुराना डेटा मिला या नहीं, यह पहले जाँचते हैं। कुछ न मिले तो कुछ भी सेव नहीं होता।
+    try:
+        found = {c: target_db[c].estimated_document_count() for c in ("courses", "users", "purchases", "orders")}
+    except Exception as e:
+        return jsonify({"error": "Database से डेटा नहीं पढ़ पा रहा: " + str(e)[:160] + ". कुछ सेव नहीं किया गया है।"}), 400
+    if not any(found.values()):
+        return jsonify({"error": f"इस database ('{name}') में पुराना डेटा नहीं मिला। Database नाम और URL जाँचें। कुछ सेव नहीं किया गया है।"}), 400
+
+    # ---- 2. Bot settings (MongoDB के settings doc में जाती हैं) ----
+    cur = load_bot_config(target_db)
+    new = {}
+    for k in BOT_CONFIG_KEYS:
+        if k not in d: continue
+        v = str(d.get(k) or "").strip()
+        if k == "BOT_TOKEN" and (not v or "•" in v):
+            # खाली या masked है: मौजूदा token (MongoDB या पुराने env से) MongoDB में भी सेव कर देते हैं
+            if cur.get("BOT_TOKEN"):
+                new["BOT_TOKEN"] = cur["BOT_TOKEN"]
+            continue
+        if k == "BOT_TOKEN" and not re.fullmatch(r"\d{5,}:[A-Za-z0-9_-]{20,}", v):
+            return jsonify({"error": "Bot token looks wrong. Paste the full token from BotFather."}), 400
+        if k == "APP_GITHUB_REPO" and v and not re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+", v):
+            return jsonify({"error": "GitHub repo 'owner/repo' जैसा होना चाहिए, जैसे ravi/now-app"}), 400
+        if k == "APP_GITHUB_TOKEN" and (not v or "•" in v):
+            if cur.get("APP_GITHUB_TOKEN"):
+                new["APP_GITHUB_TOKEN"] = cur["APP_GITHUB_TOKEN"]
+            continue
+        if k == "ADMIN_ID" and v and not re.fullmatch(r"\d{5,15}", v):
+            return jsonify({"error": "Owner ID must be a numeric Telegram ID."}), 400
+        if k == "DB_CHANNEL_ID" and v and not re.fullmatch(r"-?\d{5,20}", v):
+            return jsonify({"error": "Channel ID must be a number (usually starts with -100)."}), 400
+        if k == "SMS_HOOK_SECRET" and v and not re.fullmatch(r"[A-Za-z0-9_\-]{12,}", v):
+            return jsonify({"error": "SMS secret: use 12+ letters, numbers, - or _ only."}), 400
+        if k.endswith("_HOURS") or k.endswith("_MINUTES"):
+            if v and not re.fullmatch(r"\d+(\.\d+)?", v):
+                return jsonify({"error": f"{k} must be a number."}), 400
+        new[k] = v
+
+    merged = {**cur, **new}
+    if not merged.get("SMS_HOOK_SECRET"):
+        merged["SMS_HOOK_SECRET"] = secrets.token_urlsafe(24)
+        new["SMS_HOOK_SECRET"] = merged["SMS_HOOK_SECRET"]
+    missing = [k for k in ("BOT_TOKEN", "ADMIN_ID", "DB_CHANNEL_ID", "UPI_ID") if not merged.get(k)]
+    if missing:
+        return jsonify({"error": "Required: " + ", ".join(missing)}), 400
+
+    new["updated_at"] = get_ist_time()
+    target_db["settings"].update_one({"_id": "bot_config"}, {"$set": new}, upsert=True)
+    save_boot(boot_new)
+
+    # नई settings पूरी तरह लागू करने के लिए बोट अपने-आप restart होता है
+    threading.Thread(target=_restart_later, daemon=True).start()
+    return jsonify({"status": "success", "restarting": True, "found": found})
+
+def _restart_later():
+    """बोट को नए process के रूप में दोबारा शुरू करता है.
+    नया process 4 सेकंड बाद शुरू होता है, तब तक पुराना process port छोड़कर पूरी तरह बंद हो चुका होता है."""
+    time.sleep(2)
+    print("🔄 Restarting bot with new settings...", flush=True)
+    import shlex
+    cmd = "sleep 4; exec " + " ".join(shlex.quote(a) for a in [sys.executable] + sys.argv)
+    subprocess.Popen(["sh", "-c", cmd], cwd=APP_DIR, stdin=subprocess.DEVNULL, start_new_session=True)
+    time.sleep(1)
+    os._exit(0)
+
+LOGIN_HTML = r"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dashboard login</title>
+<style>
+html,body{margin:0;height:100%;background:#000;color:#f2f2f2;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,Helvetica,Arial,sans-serif}
+.wrap{min-height:100%;display:grid;place-items:center;padding:24px;box-sizing:border-box}
+.card{width:100%;max-width:380px;background:#0a0a0a;border:1px solid #1f1f1f;border-radius:18px;padding:32px 28px;box-shadow:0 30px 80px rgba(0,0,0,.8);box-sizing:border-box}
+.logo{width:48px;height:48px;border-radius:14px;background:#fff;color:#000;display:grid;place-items:center;font-weight:800;font-size:22px;margin:0 auto 18px}
+h1{font-size:20px;margin:0 0 6px;text-align:center;font-weight:600}
+p.sub{margin:0 0 24px;color:#8a8a8a;font-size:13.5px;text-align:center}
+label{display:block;font-size:12.5px;color:#8a8a8a;margin:14px 0 6px}
+input{width:100%;box-sizing:border-box;background:#000;border:1px solid #2a2a2a;border-radius:12px;padding:12px 14px;color:#f2f2f2;font:inherit;font-size:15px;outline:none;transition:border-color .15s}
+input:focus{border-color:#555}
+button{margin-top:22px;width:100%;padding:12px;border:0;border-radius:12px;background:#fff;color:#000;font:inherit;font-weight:600;font-size:15px;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+.err{min-height:20px;color:#f87171;font-size:13px;text-align:center;margin-top:14px}
+</style></head>
+<body>
+<div class="wrap">
+<form class="card" id="f" autocomplete="on">
+  <div class="logo">S</div>
+  <h1>Dashboard login</h1>
+  <p class="sub">Sign in to manage your store</p>
+  <label for="u">Username</label>
+  <input id="u" name="username" autocomplete="username" required>
+  <label for="p">Password</label>
+  <input id="p" name="password" type="password" autocomplete="current-password" required>
+  <button id="b" type="submit">Sign in</button>
+  <div class="err" id="err"></div>
+</form>
+</div>
+<script>
+document.getElementById("f").onsubmit = async e => {
+  e.preventDefault();
+  const b = document.getElementById("b"), err = document.getElementById("err");
+  b.disabled = true; err.textContent = "";
+  try {
+    const r = await fetch("/dashboard/login", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({username: document.getElementById("u").value, password: document.getElementById("p").value})});
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) { location.reload(); return; }
+    err.textContent = d.error || "Login failed";
+  } catch (x) { err.textContent = "Network error. Try again."; }
+  b.disabled = false;
+};
+</script>
+</body></html>
+"""
+
+@app.route("/dashboard/login", methods=["POST"])
+def dashboard_login():
+    ip = request.remote_addr or "?"
+    if _login_blocked(ip):
+        return jsonify({"error": "बहुत बार गलत कोशिश हुई। 15 मिनट बाद फिर कोशिश करें।"}), 429
+    d = request.get_json(silent=True) or {}
+    u = str(d.get("username") or "").strip()
+    p = str(d.get("password") or "")
+    if DASHBOARD_PASSWORD and hmac.compare_digest(u.encode(), DASHBOARD_USERNAME.encode()) \
+            and hmac.compare_digest(p.encode(), DASHBOARD_PASSWORD.encode()):
+        session.clear()
+        session.permanent = True
+        session["dash_ok"] = True
+        _login_fail.pop(ip, None)
+        return jsonify({"ok": True})
+    _login_fail.setdefault(ip, []).append(time.time())
+    return jsonify({"error": "Username या password गलत है।"}), 401
+
+@app.route("/dashboard/logout", methods=["POST"])
+def dashboard_logout():
+    session.clear()
+    return jsonify({"ok": True})
+
+@app.route("/dashboard/api/update-code", methods=["POST"])
+@require_auth
+def api_update_code():
+    """GitHub से नया code लाता है (git pull) और ज़रूरत हो तो packages लगाकर बोट को restart करता है"""
+    if not os.path.isdir(os.path.join(APP_DIR, ".git")):
+        return jsonify({"error": "यह फोल्डर GitHub से clone किया हुआ नहीं है (.git नहीं मिला)। पहले git clone करें।"}), 400
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}  # password न माँगे, बस error दे
+    def git(*args, timeout=120):
+        return subprocess.run(["git", *args], cwd=APP_DIR, capture_output=True, text=True, timeout=timeout, env=env)
+    try:
+        before = git("rev-parse", "HEAD", timeout=30).stdout.strip()
+        # VM पर bot.py में हाथ से किए गए बदलाव (local changes) pull को रोकते हैं.
+        # इसलिए पहले पुरानी फ़ाइल का backup लेते हैं, फिर GitHub वाला code सीधे लेते हैं.
+        fetch = git("fetch", "--quiet", timeout=120)
+        if fetch.returncode != 0:
+            return jsonify({"error": "GitHub से connect नहीं हो पाया। Internet या GitHub login जाँचें.",
+                            "details": (fetch.stdout + fetch.stderr).strip()[-800:]}), 400
+        try:
+            import shutil
+            shutil.copy2(os.path.join(APP_DIR, "bot.py"), os.path.join(APP_DIR, f"bot.py.bak_{int(time.time())}"))
+        except Exception:
+            pass
+        pull = git("reset", "--hard", "@{u}", timeout=120)
+        if pull.returncode != 0:
+            return jsonify({"error": "Git pull नहीं हो पाया। Server पर कोई local बदलाव या GitHub login की दिक्कत हो सकती है.",
+                            "details": (pull.stdout + pull.stderr).strip()[-800:]}), 400
+        after = git("rev-parse", "HEAD", timeout=30).stdout.strip()
+        if before == after:
+            return jsonify({"status": "up_to_date", "message": "पहले से नवीनतम code है। कुछ नहीं बदला।"})
+        changed = git("diff", "--name-only", before, after, timeout=30).stdout
+        if "requirements.txt" in changed:
+            pip = subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"],
+                                 cwd=APP_DIR, capture_output=True, text=True, timeout=600)
+            if pip.returncode != 0:
+                return jsonify({"error": "Code आ गया, पर packages नहीं लग पाए। Restart नहीं किया गया।",
+                                "details": (pip.stdout + pip.stderr).strip()[-800:]}), 500
+    except Exception as e:
+        return jsonify({"error": "Update में दिक्कत आई: " + str(e)[:200]}), 500
+    threading.Thread(target=_restart_later, daemon=True).start()
+    return jsonify({"status": "updated", "message": "नया code आ गया। बोट restart हो रहा है, कुछ सेकंड में नया page खुलेगा।"})
+
+@app.route("/dashboard")
+def dashboard_page():
+    # Login नहीं है तो अपना login page दिखता है (browser का popup नहीं)
+    if not DASHBOARD_PASSWORD or _is_logged_in():
+        return DASHBOARD_HTML
+    return LOGIN_HTML
+
+# ==========================================
+# 🔄 GLOBAL THREADS
+# ==========================================
+def global_sms_checker():
+    while True:
+        try:
+            time.sleep(10)
+            pending_orders_list = list(orders_col.find({"status": "PENDING"}))
+            for order in pending_orders_list:
+                amt_key = order.get("amount")
+                sms_rec = sms_pool_col.find_one({"amount": amt_key, "status": "UNUSED"})
+                if sms_rec:
+                    updated = sms_pool_col.update_one({"_id": sms_rec["_id"], "status": "UNUSED"}, {"$set": {"status": "PROCESSED"}})
+                    if updated.modified_count > 0:
+                        deliver_course_to_buyer(order, sms_text=sms_rec.get("raw_text"), is_manual=False)
+        except Exception: pass
+
+def global_memory_cleanup():
+    while True:
+        try:
+            time.sleep(3600)
+            now = time.time()
+            keys_to_del = [oid for oid, o in all_orders_cache.items() if now - o.get("created_at", 0) > 86400]
+            for k in keys_to_del: all_orders_cache.pop(k, None)
+            cool_keys = [uid for uid, t in user_cooldowns.items() if now - t > 3600]
+            for k in cool_keys: user_cooldowns.pop(k, None)
+            gc.collect() 
+        except Exception: pass
+
+def restore_pending_orders():
+    for order in orders_col.find({"status": "PENDING"}):
+        order_id, amt_key, chat_id, created_ts = order["order_id"], order.get("amount"), order.get("chat_id"), order.get("created_at", 0)
+        remaining = QR_EXPIRY_SECONDS - (time.time() - created_ts if created_ts else QR_EXPIRY_SECONDS)
+        with pending_lock: pending_orders[amt_key], all_orders_cache[order_id] = order, order
+        if remaining > 0:
+            threading.Timer(remaining, expire_qr, args=(chat_id, order.get("qr_msg_id"), order["course_id"], amt_key, order_id)).start()
+        else:
+            threading.Thread(target=expire_qr, args=(chat_id, order.get("qr_msg_id"), order["course_id"], amt_key, order_id), daemon=True).start()
+
+def start_polling():
+    time.sleep(2)
+    while True:
+        try:
+            bot.remove_webhook()
+            bot.infinity_polling(timeout=20, long_polling_timeout=15, skip_pending=True, logger_level=None,
+                                 allowed_updates=["message", "callback_query", "chat_join_request", "chat_member"])
+        except Exception:
+            time.sleep(5)
+
+if __name__ == "__main__":
+    if not DASHBOARD_PASSWORD:
+        print(f"🔐 पहली बार setup: Dashboard में यह 6-digit code डालें → {SETUP_CODE}", flush=True)
+    if BOT_CONFIGURED:
+        # सारी settings पूरी हों तो ही बोट चलता है
+        try: BOT_USERNAME = bot.get_me().username
+        except Exception as e: print(f"⚠️ Bot token check failed: {e}")
+        restore_pending_orders()
+        threading.Thread(target=global_sms_checker, daemon=True).start()
+        threading.Thread(target=global_memory_cleanup, daemon=True).start()
+        threading.Thread(target=start_polling, daemon=True).start()
+    else:
+        print("🛠 Setup mode: Dashboard में 'Add Bot / Setup' खोलें और settings भरें।", flush=True)
+
+    threading.Thread(target=load_sampler, daemon=True).start()
+    # Dashboard हमेशा चलता है, ताकि settings वहीं से भरी जा सकें
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
