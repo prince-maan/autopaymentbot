@@ -14,8 +14,6 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone, timedelta
-import extra_features
-extra_features.install(globals())
 
 # .env फाइल से टोकन लोड करने के लिए
 from dotenv import load_dotenv
@@ -5386,6 +5384,9 @@ def start_polling():
                                  allowed_updates=["message", "callback_query", "chat_join_request", "chat_member"])
         except Exception:
             time.sleep(5)
+
+import extra_features
+extra_features.install(globals())
 
 if __name__ == "__main__":
     if not DASHBOARD_PASSWORD:
