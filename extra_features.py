@@ -1112,6 +1112,31 @@ body{background:radial-gradient(900px 500px at 0% -10%,rgba(139,92,246,.14),tran
 :root[data-theme="light"] .tab.active{color:#fff}
 .tabbar{background:color-mix(in srgb,var(--surface) 92%,transparent)}
 .stat:hover{border-color:var(--line-2)}
+
+/* ===== App shell: no side panel, soft glow, section strips, explain cards ===== */
+#btn-menu,.drawer,.overlay{display:none!important}
+body{background:var(--bg)!important}
+body::before{content:"";position:fixed;inset:-15%;z-index:-1;pointer-events:none;
+  background:
+    radial-gradient(38% 34% at 18% 12%,rgba(139,92,246,.20),transparent 70%),
+    radial-gradient(32% 28% at 88% 8%,rgba(245,158,11,.12),transparent 70%),
+    radial-gradient(42% 38% at 62% 96%,rgba(45,212,191,.09),transparent 70%);
+  animation:glow 10s ease-in-out infinite alternate}
+@keyframes glow{from{opacity:.5}to{opacity:1}}
+:root[data-theme="light"] body::before{opacity:.35}
+main{max-width:1100px}
+.strip{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 12px;margin:0 -2px 14px;scrollbar-width:none;scroll-snap-type:x proximity}
+.strip::-webkit-scrollbar{display:none}
+.strip-btn{flex:none;scroll-snap-align:start;padding:9px 15px;border-radius:999px;border:1px solid var(--line-2);background:var(--surface);color:var(--muted);font-size:13px;font-weight:500;transition:transform .2s cubic-bezier(.34,1.56,.64,1),background .15s,color .15s}
+.strip-btn:hover{color:var(--text)}
+.strip-btn:active{transform:scale(.92)}
+.strip-btn.on{background:var(--c,var(--text));border-color:transparent;color:#fff;font-weight:600}
+.explain{display:flex;gap:14px;align-items:flex-start;padding:16px 18px;border-radius:20px;margin-bottom:16px;
+  background:linear-gradient(135deg,color-mix(in srgb,var(--c,#8b5cf6) 16%,var(--surface)),var(--surface));border:1px solid color-mix(in srgb,var(--c,#8b5cf6) 30%,var(--line-2))}
+.ex-ico{width:34px;height:34px;border-radius:12px;flex:none;display:grid;place-items:center;background:var(--c,#8b5cf6);color:#fff;font-weight:700;font-size:15px}
+.explain b{display:block;font-size:14.5px;margin-bottom:3px}
+.explain p{margin:0;color:var(--muted);font-size:13px;line-height:1.5}
+.page-head h1{font-size:22px}
 '''
 
 REDESIGN_HTML = r'''<script>
@@ -1237,8 +1262,8 @@ REDESIGN_HTML = r'''<script>
   const TABS = [
     ["home", "Home", ico("home")],
     ["orders", "Orders", ico("orders")],
-    ["users", "Users", ico("users")],
     ["hub-store", "Store", ico("store")],
+    ["hub-messages", "Messages", ico("msg")],
     ["hub-settings", "Settings", ico("gear")],
   ];
   const bar = document.createElement("nav");
@@ -1247,7 +1272,7 @@ REDESIGN_HTML = r'''<script>
   document.body.appendChild(bar);
 
   const GROUP = {
-    home: "home", orders: "orders", bans: "orders", bannedreqs: "orders", users: "users",
+    home: "home", orders: "orders", bans: "orders", bannedreqs: "orders", users: "orders",
     "hub-store": "hub-store", courses: "hub-store", offers: "hub-store", delivery: "hub-store", logs: "hub-store", menu: "hub-store",
     "hub-messages": "hub-store", broadcast: "hub-store", sms: "hub-store", extratexts: "hub-store",
     "hub-settings": "hub-settings", setup: "hub-settings", settings: "hub-settings", appupdate: "hub-settings",
@@ -1258,6 +1283,51 @@ REDESIGN_HTML = r'''<script>
     const g = GROUP[v];
     document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.view === g));
   };
+  /* ---- feature tabs inside each section + explanation card on every feature ---- */
+  const SECTION = {
+    orders: [["orders", "Orders"], ["users", "Users & purchases"], ["bans", "Ban list"], ["bannedreqs", "Banned channels"]],
+    "hub-store": [["courses", "Courses"], ["offers", "Offers"], ["delivery", "Post-purchase msg"], ["logs", "Channel logs"], ["menu", "Menu & live feed"]],
+    "hub-messages": [["broadcast", "Broadcast"], ["sms", "SMS pool & trigger"], ["extratexts", "Re-Join & Transfer texts"]],
+    "hub-settings": [["setup", "Bot setup"], ["settings", "Bot settings"], ["appupdate", "App update"]],
+  };
+  const SECTION_OF = {};
+  Object.keys(SECTION).forEach(k => SECTION[k].forEach(([v]) => SECTION_OF[v] = k));
+
+  const EXPLAIN = {
+    home: ["Dashboard", "आज की कमाई, pending payments और सभी sections एक जगह। नीचे के टैब से कहीं भी जाएँ।"],
+    orders: ["Orders", "हर payment request यहाँ आती है। Pending order को Approve या Cancel करें। ऊपर के filter से status के हिसाब से देखें।"],
+    users: ["Users & purchases", "हर user और उसने कौन सा course खरीदा। ऊपर search bar में ID या @username डालकर किसी को भी ढूँढें।"],
+    bans: ["Ban list", "जिन users को block किया है। समय सेट करके या हमेशा के लिए ban करें।"],
+    bannedreqs: ["Banned channel requests", "जब कोई channel ban हो जाता है, तो user को नया replacement channel यहाँ से assign करें।"],
+    courses: ["Courses", "सारे packs और batches। किसी pack को देखें या हटाएँ।"],
+    offers: ["Offers", "Discount link बनाएँ: कितना % छूट, कितने लोग, हर user कितनी बार, और कितने घंटे valid।"],
+    delivery: ["Post-purchase message", "Payment होने के तुरंत बाद customer को जो text और buttons दिखते हैं, वो यहाँ बदलें।"],
+    logs: ["Channel logs", "Channels में आए join requests का रिकॉर्ड।"],
+    menu: ["Menu & live feed", "Bot के नीचे वाले बटन और public में दिखने वाला live purchase feed सेट करें।"],
+    broadcast: ["Broadcast", "सभी users को एक साथ message भेजें। भेजा हुआ message बाद में हटा भी सकते हैं।"],
+    sms: ["SMS pool & trigger", "Bank SMS का pool देखें और payment को manually trigger करें।"],
+    extratexts: ["Re-Join & Transfer texts", "Re-Join और Data Transfer के English messages यहाँ से बदलें।"],
+    setup: ["Bot setup", "MongoDB, bot token, IDs और payment details। Save करने पर bot restart होता है, इसलिए सोच-समझकर बदलें।"],
+    settings: ["Bot settings", "Maintenance mode, auto-clean, और Re-Join या Transfer को ON/OFF करें। ये बदलाव तुरंत लागू होते हैं।"],
+    appupdate: ["App update", "Phone app का नया version GitHub से check करें और install करें।"],
+  };
+
+  Object.keys(SHELL).forEach(k => {
+    if(k.startsWith("hub-") || k === "home") return;
+    const orig = SHELL[k];
+    SHELL[k] = () => {
+      const ex = EXPLAIN[k];
+      const card = ex ? `<div class="explain" style="--c:${(HUBS[SECTION_OF[k]] || {}).color || "#8b5cf6"}"><div class="ex-ico">i</div><div><b>${ex[0]}</b><p>${ex[1]}</p></div></div>` : "";
+      const sec = SECTION_OF[k];
+      const strip = sec ? `<div class="strip" style="--c:${HUBS[sec].color}">${SECTION[sec].map(([v, l]) =>
+        `<button class="strip-btn ${v === k ? "on" : ""}" data-view="${v}">${l}</button>`).join("")}</div>` : "";
+      return strip + card + orig();
+    };
+  });
+  // section pages get an explain card too (hub keeps its own header)
+  const HUB_COLOR_FIX = {"hub-store": "#a78bfa", "hub-messages": "#f472b6", "hub-settings": "#2dd4bf"};
+  Object.keys(HUB_COLOR_FIX).forEach(k => { HUBS[k].color = HUB_COLOR_FIX[k]; });
+
   highlightNav(view);
 })();
 </script>
