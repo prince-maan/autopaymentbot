@@ -884,4 +884,180 @@ def install(g):
     html = html.replace(
         'first_exact_amount: get("first_exact_amount"),',
         'first_exact_amount: get("first_exact_amount"), enable_rejoin: get("enable_rejoin"), enable_data_transfer: get("enable_data_transfer"),', 1)
+    html = _apply_theme(html)
     g["DASHBOARD_HTML"] = html
+
+
+# ============================================================
+# ---------- DASHBOARD THEME (Dark / Black-White, animations, bottom tabs) ----------
+# यह हिस्सा सिर्फ़ dashboard की दिखावट बदलता है। बाकी काम वैसा ही रहता है।
+# ============================================================
+THEME_CSS = r'''
+/* ===== Theme + animation layer ===== */
+:root[data-theme="light"]{
+  --bg:#ffffff; --surface:#f6f6f6; --surface-2:#ededed; --surface-3:#e2e2e2;
+  --line:#e4e4e4; --line-2:#d2d2d2;
+  --text:#0a0a0a; --muted:#6b6b6b; --dim:#9a9a9a;
+  --ok:#15803d; --warn:#b45309; --bad:#b91c1c;
+}
+html,body{background:var(--bg)}
+.topbar,.drawer,.purch{background:var(--bg)}
+.btn.primary,.search button,.pill.solid,.drawer .head .logo{color:var(--bg)}
+.btn.primary:hover{background:var(--muted)}
+:root[data-theme="light"] .btn.primary:hover{background:#2a2a2a}
+.search input{background:var(--surface)}
+.toast{bottom:100px}
+main{padding-bottom:120px}
+.drawer{padding-bottom:110px}
+
+/* entrance animation (bouncy) */
+@keyframes rise{from{opacity:0;transform:translateY(16px) scale(.97)}to{opacity:1;transform:none}}
+main #body>*{animation:rise .55s cubic-bezier(.34,1.56,.64,1) both}
+main #body>*:nth-child(2){animation-delay:.05s}
+main #body>*:nth-child(3){animation-delay:.1s}
+main #body>*:nth-child(4){animation-delay:.15s}
+main #body>*:nth-child(n+5){animation-delay:.2s}
+
+/* press / hover bounce */
+.btn,.icon-btn,.nav-item,.seg button,.menu button,.stat,.tab,.card,.row,.user{
+  transition:transform .2s cubic-bezier(.34,1.56,.64,1),background .15s,border-color .15s,color .15s,opacity .15s,box-shadow .25s}
+.btn:active,.icon-btn:active,.nav-item:active,.seg button:active,.menu button:active,.tab:active{transform:scale(.9)}
+.stat:hover{transform:translateY(-3px);box-shadow:0 12px 28px rgba(0,0,0,.3)}
+.stat:active{transform:scale(.97)}
+.card:hover{box-shadow:0 10px 30px rgba(0,0,0,.25)}
+.row:hover{transform:translateX(3px)}
+.seg button.active{box-shadow:0 2px 8px rgba(0,0,0,.25)}
+.btn,.icon-btn,.tab,.stat{position:relative;overflow:hidden}
+.ripple{position:absolute;border-radius:50%;background:currentColor;opacity:.18;transform:scale(0);animation:rip .6s ease-out forwards;pointer-events:none}
+@keyframes rip{to{transform:scale(2.6);opacity:0}}
+.stat .v{font-variant-numeric:tabular-nums}
+
+/* ---------- bottom tab bar (phone + laptop) ---------- */
+.tabbar{position:fixed;left:50%;bottom:calc(12px + env(safe-area-inset-bottom));transform:translateX(-50%);
+  display:flex;gap:4px;padding:6px;background:var(--surface);opacity:.97;
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  border:1px solid var(--line-2);border-radius:24px;box-shadow:0 14px 40px rgba(0,0,0,.45);
+  z-index:22;max-width:calc(100vw - 20px)}
+.tab{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:60px;padding:8px 10px;
+  border:none;background:none;border-radius:18px;color:var(--muted);font-size:11px;letter-spacing:.02em;white-space:nowrap}
+.tab svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tab:hover{color:var(--text)}
+.tab.active{background:var(--text);color:var(--bg);font-weight:600}
+.tab.active svg{animation:hop .5s cubic-bezier(.34,1.8,.64,1)}
+@keyframes hop{0%{transform:scale(.6)}60%{transform:scale(1.25) translateY(-2px)}100%{transform:none}}
+@media (max-width:380px){.tab{min-width:0;padding:8px 7px;font-size:10px}}
+
+/* theme button */
+#theme-btn svg{stroke:var(--text)}
+#theme-btn:hover svg{transform:rotate(25deg)}
+#theme-btn svg{transition:transform .35s cubic-bezier(.34,1.56,.64,1)}
+'''
+
+THEME_HTML = r'''<script>
+(function(){
+  /* ---- theme (Dark / Black & White) ---- */
+  const KEY = "store-theme";
+  const SUN = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+  const MOON = '<svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z"/></svg>';
+  const applyTheme = t => {
+    document.documentElement.dataset.theme = t;
+    const m = document.querySelector('meta[name="theme-color"]');
+    if(m) m.content = t === "light" ? "#ffffff" : "#000000";
+    const b = document.getElementById("theme-btn");
+    if(b){ b.innerHTML = t === "light" ? MOON : SUN; b.title = t === "light" ? "Dark mode" : "Black & white mode"; }
+  };
+  let saved = "dark";
+  try{ saved = localStorage.getItem(KEY) || "dark"; }catch(e){}
+  applyTheme(saved);
+  const tb = document.getElementById("theme-btn");
+  if(tb) tb.onclick = () => {
+    const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+    try{ localStorage.setItem(KEY, next); }catch(e){}
+    applyTheme(next);
+  };
+
+  /* ---- bottom tab bar ---- */
+  const ic = p => `<svg viewBox="0 0 24 24">${p}</svg>`;
+  const TABS = [
+    ["home", "Home", ic('<path d="M3 11l9-7 9 7v9a1 1 0 01-1 1h-5v-6h-6v6H4a1 1 0 01-1-1z"/>')],
+    ["orders", "Orders", ic('<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/>')],
+    ["users", "Users", ic('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.4 3.2-5.5 6.5-5.5s5.9 2.1 6.5 5.5M16 4.5a3.5 3.5 0 010 7"/>')],
+    ["courses", "Store", ic('<path d="M5 8h14l-1 12H6zM9 8V6a3 3 0 016 0v2"/>')],
+    ["settings", "Settings", ic('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>')],
+  ];
+  const bar = document.createElement("nav");
+  bar.className = "tabbar";
+  bar.id = "tabbar";
+  bar.innerHTML = TABS.map(([v, label, icon]) =>
+    `<button class="tab" data-view="${v}">${icon}<span>${label}</span></button>`).join("");
+  document.body.appendChild(bar);
+
+  const GROUP_SETTINGS = ["settings", "setup", "appupdate"];
+  const hn = window.highlightNav;
+  if(typeof hn === "function"){
+    window.highlightNav = v => {
+      hn(v);
+      document.querySelectorAll(".tab").forEach(t => {
+        const on = t.dataset.view === v || (t.dataset.view === "settings" && GROUP_SETTINGS.includes(v));
+        t.classList.toggle("active", on);
+      });
+    };
+  }
+
+  /* ---- click ripple ---- */
+  document.addEventListener("pointerdown", e => {
+    const el = e.target.closest(".btn,.tab,.stat,.icon-btn");
+    if(!el) return;
+    const r = el.getBoundingClientRect();
+    const d = Math.max(r.width, r.height);
+    const s = document.createElement("span");
+    s.className = "ripple";
+    s.style.width = s.style.height = d + "px";
+    s.style.left = (e.clientX - r.left - d / 2) + "px";
+    s.style.top = (e.clientY - r.top - d / 2) + "px";
+    el.appendChild(s);
+    setTimeout(() => s.remove(), 650);
+  });
+
+  /* ---- count-up numbers on stat cards ---- */
+  const countUp = el => {
+    const raw = el.textContent.trim();
+    const m = raw.match(/^([₹]?)([\d,]+(?:\.\d+)?)(.*)$/);
+    if(!m) return;
+    const target = parseFloat(m[2].replace(/,/g, ""));
+    const dec = (m[2].split(".")[1] || "").length;
+    const t0 = performance.now(), dur = 700;
+    const step = t => {
+      const k = Math.min(1, (t - t0) / dur);
+      const e = 1 - Math.pow(1 - k, 3);
+      el.textContent = m[1] + (target * e).toFixed(dec).replace(/\B(?=(\d{3})+(?!\d))/g, ",") + m[3];
+      if(k < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  };
+  const body = document.getElementById("body");
+  if(body && window.MutationObserver){
+    new MutationObserver(() => {
+      body.querySelectorAll(".stat .v:not([data-counted])").forEach(el => {
+        el.setAttribute("data-counted", "1");
+        countUp(el);
+      });
+    }).observe(body, {childList: true, subtree: true});
+  }
+})();
+</script>
+'''
+
+
+def _apply_theme(html):
+    """Dashboard HTML में theme, bottom tabs और animations जोड़ता है। कुछ न मिले तो चुपचाप छोड़ देता है।"""
+    if "</style>" in html:
+        html = html.replace("</style>", THEME_CSS + "\n</style>", 1)
+    # theme button: clock से पहले
+    html = html.replace(
+        '<div class="mono dim" id="clock"></div>',
+        '<button class="icon-btn" id="theme-btn" aria-label="Change theme"></button>\n  <div class="mono dim" id="clock"></div>', 1)
+    # viewport: phone पर सही साइज़
+    if "</body>" in html:
+        html = html.replace("</body>", THEME_HTML + "\n</body>", 1)
+    return html
