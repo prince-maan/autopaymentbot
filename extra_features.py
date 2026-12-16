@@ -1137,6 +1137,28 @@ main{max-width:1100px}
 .explain b{display:block;font-size:14.5px;margin-bottom:3px}
 .explain p{margin:0;color:var(--muted);font-size:13px;line-height:1.5}
 .page-head h1{font-size:22px}
+
+/* ===== v5: clean top bar, account menu sections, orders polish ===== */
+#btn-back,#theme-btn,#clock{display:none!important}
+.topbar{gap:14px}
+.menu{min-width:280px;padding:8px;border-radius:22px;background:var(--surface-2);border:1px solid var(--line-2);box-shadow:0 24px 60px rgba(0,0,0,.55);animation:pop .2s cubic-bezier(.34,1.56,.64,1)}
+.menu-sec{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);padding:12px 12px 6px}
+.menu button{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:14px;font-size:14px;transition:background .15s,transform .2s cubic-bezier(.34,1.56,.64,1)}
+.menu button:active{transform:scale(.97)}
+.menu .mi{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;background:var(--surface-3);flex:none}
+.menu .mi svg{width:16px;height:16px;stroke:var(--text);fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.menu button.danger{color:#fca5a5}
+.menu button.danger .mi{background:rgba(248,113,113,.14)}
+.menu button.danger .mi svg{stroke:#fca5a5}
+.menu .menu-sep{height:1px;background:var(--line);margin:6px 8px}
+.seg{display:flex;width:100%}
+.seg button{flex:1;text-align:center}
+.toolbar{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.empty{padding:44px 16px;background:radial-gradient(circle at 50% 0%,rgba(139,92,246,.10),transparent 70%),var(--surface);border-style:solid;border-color:var(--line)}
+.row,.user{border-radius:18px}
+.user{padding:16px 16px 14px}
+.purch{border-radius:14px;border-color:var(--line-2)}
+.hub-group-t{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.12em;margin:20px 2px 10px}
 '''
 
 REDESIGN_HTML = r'''<script>
@@ -1327,6 +1349,54 @@ REDESIGN_HTML = r'''<script>
   // section pages get an explain card too (hub keeps its own header)
   const HUB_COLOR_FIX = {"hub-store": "#a78bfa", "hub-messages": "#f472b6", "hub-settings": "#2dd4bf"};
   Object.keys(HUB_COLOR_FIX).forEach(k => { HUBS[k].color = HUB_COLOR_FIX[k]; });
+
+  /* ---- hub pages: sub-sections inside each section ---- */
+  const GROUPS = {
+    "hub-store": [["Products", ["courses", "offers"]], ["Customers", ["delivery", "logs"]], ["Live", ["menu"]]],
+    "hub-messages": [["Send", ["broadcast"]], ["Payments & automatic texts", ["sms", "extratexts"]]],
+    "hub-settings": [["Bot", ["setup", "settings"]], ["App", ["appupdate"]]],
+  };
+  Object.keys(GROUPS).forEach(key => {
+    SHELL[key] = () => {
+      const h = HUBS[key];
+      const info = {};
+      h.items.forEach(([v, label, sub, icn]) => { info[v] = {label, sub, icn}; });
+      return `<div class="hub-hero" style="--c:${h.color}"><h2>${h.title}</h2><p>${h.sub}</p></div>` +
+        GROUPS[key].map(([g, vs]) => `<div class="hub-group-t">${g}</div><div class="hub-grid">` +
+          vs.map(v => tile(v, {label: info[v].label, sub: info[v].sub, color: h.color, icon: info[v].icn})).join("") +
+          `</div>`).join("");
+    };
+  });
+
+  /* ---- account menu: 3 clean sections ---- */
+  const MI = {
+    sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="16" cy="18" r="2"/>',
+    refresh: '<path d="M20 11a8 8 0 10-2.3 5.7M20 4v7h-7"/>',
+    users: P.users,
+    cloud: P.cloud,
+    code: '<path d="M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/>',
+    logout: '<path d="M14 4h4a2 2 0 012 2v12a2 2 0 01-2 2h-4M10 8l-4 4 4 4M6 12h11"/>',
+    moon: '<path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z"/>',
+  };
+  const mi = k => `<span class="mi"><svg viewBox="0 0 24 24">${MI[k]}</svg></span>`;
+  const mrow = (act, label, k, cls = "") => `<button data-act="${act}" class="${cls}">${mi(k)}${label}</button>`;
+  const pm = document.getElementById("profile-menu");
+  if(pm){
+    pm.innerHTML = `
+      <div class="menu-sec">Account</div>
+      ${mrow("open-setup", "Bot setup", "sliders")}
+      ${mrow("refresh", "Refresh", "refresh")}
+      ${mrow("open-admins", "Admins", "users")}
+      <div class="menu-sec">Maintenance</div>
+      ${mrow("open-appupdate", "App update", "cloud")}
+      ${mrow("update-code", "Update code", "code")}
+      <div class="menu-sec">Appearance</div>
+      <button id="menu-theme">${mi("moon")}Dark / Black &amp; white</button>
+      <div class="menu-sep"></div>
+      ${mrow("logout", "Log out", "logout", "danger")}`;
+    const mt = document.getElementById("menu-theme");
+    if(mt) mt.onclick = () => { const t = document.getElementById("theme-btn"); if(t) t.click(); };
+  }
 
   highlightNav(view);
 })();
