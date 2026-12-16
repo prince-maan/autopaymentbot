@@ -1049,15 +1049,228 @@ THEME_HTML = r'''<script>
 '''
 
 
+
+REDESIGN_CSS = r'''
+/* ===== Redesign: sections, hero card, colour accents ===== */
+:root,:root[data-theme="dark"]{
+  --bg:#05060a; --surface:#0d0f17; --surface-2:#141824; --surface-3:#1c2132;
+  --line:#1a1f2e; --line-2:#283047; --text:#f4f6fb; --muted:#8c94a9; --dim:#5b6378;
+  --radius:22px;
+}
+body{background:radial-gradient(900px 500px at 0% -10%,rgba(139,92,246,.14),transparent 60%),radial-gradient(800px 420px at 100% 0%,rgba(245,158,11,.09),transparent 60%),var(--bg);background-attachment:fixed}
+:root[data-theme="light"] body{background:var(--bg)}
+.topbar{background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.drawer{background:var(--bg);border-right:1px solid var(--line)}
+.drawer .head .logo{background:linear-gradient(135deg,#f59e0b,#ec4899,#8b5cf6);color:#fff}
+.card,.stat,.row,.user{background:linear-gradient(180deg,var(--surface-2),var(--surface))}
+.card{border-radius:var(--radius)}
+.stat{border-radius:20px;border:1px solid var(--line-2)}
+.stat .k{letter-spacing:.02em}
+.stat .v{font-size:26px}
+.seg{border-radius:14px;background:var(--surface)}
+.seg button.active{background:var(--surface-3)}
+.section-t{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.12em;margin:22px 2px 10px}
+
+/* hero card (home) */
+.hero{position:relative;overflow:hidden;border-radius:28px;padding:22px;margin-bottom:6px;color:#fff;
+  background:linear-gradient(135deg,#f59e0b 0%,#ec4899 55%,#8b5cf6 100%);box-shadow:0 22px 50px rgba(236,72,153,.28)}
+.hero::after{content:"";position:absolute;right:-70px;top:-70px;width:220px;height:220px;border-radius:50%;background:rgba(255,255,255,.14);pointer-events:none}
+.hero::before{content:"";position:absolute;right:40px;bottom:-90px;width:160px;height:160px;border-radius:50%;background:rgba(255,255,255,.08);pointer-events:none}
+.hero-top{display:flex;justify-content:space-between;align-items:center;font-size:13px;opacity:.92}
+.hero-badge{background:rgba(255,255,255,.22);padding:4px 10px;border-radius:999px;font-size:11px;display:flex;align-items:center;gap:6px}
+.hero-badge::before{content:"";width:7px;height:7px;border-radius:50%;background:#4ade80;box-shadow:0 0 0 3px rgba(74,222,128,.3)}
+.hero-amt{font-size:40px;font-weight:700;letter-spacing:-.02em;margin:10px 0 4px;font-variant-numeric:tabular-nums}
+.hero-sub{font-size:12.5px;opacity:.88}
+.hero-actions{display:flex;gap:10px;margin-top:16px;flex-wrap:wrap;position:relative;z-index:1}
+.hero-btn{border:none;background:#fff;color:#111;padding:10px 16px;border-radius:14px;font-weight:600;font-size:13px;transition:transform .2s cubic-bezier(.34,1.56,.64,1)}
+.hero-btn.ghost{background:rgba(255,255,255,.2);color:#fff}
+.hero-btn:active{transform:scale(.92)}
+
+/* hub tiles (sections) */
+.hub-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin-bottom:12px}
+.hub-tile{--c:#8b5cf6;display:flex;align-items:center;gap:14px;text-align:left;padding:16px;border-radius:22px;border:1px solid var(--line-2);
+  background:linear-gradient(160deg,color-mix(in srgb,var(--c) 24%,var(--surface)),var(--surface) 75%);color:var(--text);width:100%}
+.hub-tile:hover{border-color:var(--c);transform:translateY(-2px)}
+.hub-ico{width:46px;height:46px;border-radius:15px;display:grid;place-items:center;background:color-mix(in srgb,var(--c) 26%,transparent);flex:none}
+.hub-ico svg{width:22px;height:22px;stroke:var(--c);fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.hub-txt{flex:1;min-width:0}
+.hub-txt b{display:block;font-size:15px;font-weight:600}
+.hub-txt small{color:var(--muted);font-size:12.5px;line-height:1.35;display:block;margin-top:2px}
+.hub-arrow{color:var(--c);font-size:22px;line-height:1}
+.hub-hero{--c:#8b5cf6;padding:20px 20px 18px;border-radius:26px;margin-bottom:14px;color:#fff;
+  background:linear-gradient(135deg,color-mix(in srgb,var(--c) 70%,#000),color-mix(in srgb,var(--c) 20%,#000));box-shadow:0 18px 40px color-mix(in srgb,var(--c) 25%,transparent)}
+.hub-hero h2{margin:0;font-size:20px;font-weight:700}
+.hub-hero p{margin:4px 0 0;font-size:13px;opacity:.85}
+
+/* bottom tabs: colour the active pill per section */
+.tab.active{background:var(--c,var(--text));color:#fff}
+.tab[data-view="orders"]{--c:#f59e0b}
+.tab[data-view="users"]{--c:#38bdf8}
+.tab[data-view="hub-store"]{--c:#a78bfa}
+.tab[data-view="hub-settings"]{--c:#2dd4bf}
+.tab[data-view="home"]{--c:#ec4899}
+:root[data-theme="light"] .tab.active{color:#fff}
+.tabbar{background:color-mix(in srgb,var(--surface) 92%,transparent)}
+.stat:hover{border-color:var(--line-2)}
+'''
+
+REDESIGN_HTML = r'''<script>
+(function(){
+  const P = {
+    home: '<path d="M3 11l9-7 9 7v9a1 1 0 01-1 1h-5v-6h-6v6H4a1 1 0 01-1-1z"/>',
+    orders: '<rect x="5" y="3" width="14" height="18" rx="3"/><path d="M9 8h6M9 12h6M9 16h4"/>',
+    users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.4 3.2-5.5 6.5-5.5s5.9 2.1 6.5 5.5M16 4.5a3.5 3.5 0 010 7"/>',
+    store: '<path d="M5 8h14l-1 12H6zM9 8V6a3 3 0 016 0v2"/>',
+    msg: '<path d="M4 5h16v11H9l-5 4z"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
+    ban: '<circle cx="12" cy="12" r="8"/><path d="M5.6 5.6l12.8 12.8"/>',
+    check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+    tag: '<path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.5"/>',
+    book: '<path d="M4 5a2 2 0 012-2h13v16H6a2 2 0 00-2 2zM4 19V5"/>',
+    list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+    bell: '<path d="M6 8a6 6 0 0112 0c0 7 3 8 3 8H3s3-1 3-8zM10 20a2 2 0 004 0"/>',
+    sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="16" cy="18" r="2"/>',
+    cloud: '<path d="M7 18a5 5 0 110-10 6 6 0 0111.5 2A4 4 0 0118 18z"/>',
+  };
+  const ico = k => `<svg viewBox="0 0 24 24">${P[k]}</svg>`;
+
+  /* ---- sections (hubs) ---- */
+  const HUBS = {
+    "hub-store": {title: "Store", sub: "Courses, offers, channels and what customers see.", color: "#a78bfa", icon: "store", items: [
+      ["courses", "Courses", "Packs and batches — view or remove", "book"],
+      ["offers", "Offers", "Create discount links for customers", "tag"],
+      ["delivery", "Post-purchase message", "Text and buttons after payment", "check"],
+      ["logs", "Channel logs", "Join requests from channels", "list"],
+      ["menu", "Menu & live feed", "Bot bottom buttons and public purchase feed", "bell"],
+    ]},
+    "hub-messages": {title: "Messages", sub: "Broadcasts, bank SMS and automatic texts.", color: "#f472b6", icon: "msg", items: [
+      ["broadcast", "Broadcast", "Send a message to all users", "bell"],
+      ["sms", "SMS pool & trigger", "Bank SMS pool and manual payment trigger", "cloud"],
+      ["extratexts", "Re-Join & Transfer texts", "Edit the English texts for these flows", "msg"],
+    ]},
+    "hub-settings": {title: "Settings", sub: "Bot setup, behaviour and app updates.", color: "#2dd4bf", icon: "gear", items: [
+      ["setup", "Bot setup", "MongoDB, bot token, IDs, payment details", "sliders"],
+      ["settings", "Bot settings", "Maintenance, auto-clean, Re-Join and Transfer on/off", "gear"],
+      ["appupdate", "App update", "Check the phone app's latest version", "cloud"],
+    ]},
+  };
+  const HUB_TILES = {
+    orders: {label: "Orders", sub: "Approve or cancel payments", color: "#f59e0b", icon: "orders"},
+    users: {label: "Users", sub: "Users and the courses they bought", color: "#38bdf8", icon: "users"},
+    "hub-store": {label: "Store", sub: "Courses, offers, channels", color: "#a78bfa", icon: "store"},
+    "hub-messages": {label: "Messages", sub: "Broadcast, SMS, automatic texts", color: "#f472b6", icon: "msg"},
+    "hub-settings": {label: "Settings", sub: "Bot setup and updates", color: "#2dd4bf", icon: "gear"},
+    bans: {label: "Ban list", sub: "Block users by ID or @username", color: "#f87171", icon: "ban"},
+  };
+  const tile = (v, t) => `<button class="hub-tile" data-view="${v}" style="--c:${t.color}">
+      <span class="hub-ico">${ico(t.icon)}</span>
+      <span class="hub-txt"><b>${t.label}</b><small>${t.sub}</small></span>
+      <span class="hub-arrow">›</span></button>`;
+
+  const hubPage = key => {
+    const h = HUBS[key];
+    return `<div class="hub-hero" style="--c:${h.color}"><h2>${h.title}</h2><p>${h.sub}</p></div>
+      <div class="hub-grid">${h.items.map(([v, label, sub, icn]) =>
+        tile(v, {label, sub, color: h.color, icon: icn})).join("")}</div>`;
+  };
+
+  Object.keys(HUBS).forEach(key => {
+    TITLES[key] = HUBS[key].title;
+    SUBS[key] = HUBS[key].sub;
+    SHELL[key] = () => hubPage(key);
+    FETCH[key] = () => Promise.resolve({});
+    RENDER[key] = () => {};
+  });
+
+  /* ---- home ---- */
+  SHELL.home = () => `
+    <div class="hero">
+      <div class="hero-top"><span>Today's earnings</span><span class="hero-badge">Live</span></div>
+      <div class="hero-amt" id="hero-amt">₹0</div>
+      <div class="hero-sub" id="hero-sub">Loading…</div>
+      <div class="hero-actions">
+        <button class="hero-btn" data-view="orders">Check orders</button>
+        <button class="hero-btn ghost" data-view="broadcast">Broadcast</button>
+      </div>
+    </div>
+    <div class="section-t">Sections</div>
+    <div class="hub-grid">
+      ${tile("orders", HUB_TILES.orders)}
+      ${tile("users", HUB_TILES.users)}
+      ${tile("hub-store", HUB_TILES["hub-store"])}
+      ${tile("hub-messages", HUB_TILES["hub-messages"])}
+      ${tile("hub-settings", HUB_TILES["hub-settings"])}
+      ${tile("bans", HUB_TILES.bans)}
+    </div>
+    <div class="section-t">Live</div>
+    <div id="load-card"></div>
+    <div id="list"></div>`;
+  const rHome = RENDER.home;
+  RENDER.home = d => {
+    rHome(d);
+    const a = document.getElementById("hero-amt");
+    if(a) a.textContent = money(d.today_amount);
+    const s = document.getElementById("hero-sub");
+    if(s) s.textContent = "Total sales " + money(d.completed_total) + " · Pending " + (d.active_pending ?? 0);
+  };
+  TITLES.home = "Dashboard";
+  SUBS.home = "Everything in one place. Tap a section below.";
+
+  /* ---- drawer: grouped as sections ---- */
+  window.buildNav = function(){
+    const groups = [
+      ["Home", [["home", "Dashboard"]]],
+      ["Accounts", [["orders", "Orders"], ["users", "Users & purchases"], ["bans", "Ban list"], ["bannedreqs", "Banned channel requests"]]],
+      ["Store", [["courses", "Courses"], ["offers", "Offers"], ["delivery", "Post-purchase message"], ["logs", "Channel logs"], ["menu", "Menu & live feed"]]],
+      ["Messages", [["broadcast", "Broadcast"], ["sms", "SMS pool & trigger"], ["extratexts", "Re-Join & Transfer texts"]]],
+      ["Settings", [["setup", "Bot setup"], ["settings", "Bot settings"], ["appupdate", "App update"]]],
+    ];
+    $("#nav").innerHTML = groups.map(([g, items]) =>
+      `<div class="nav-title">${g}</div>` + items.map(([k, label]) =>
+        `<button class="nav-item" data-view="${k}">${label}</button>`).join("")).join("");
+  };
+  buildNav();
+
+  /* ---- bottom tabs ---- */
+  const old = document.getElementById("tabbar");
+  if(old) old.remove();
+  const TABS = [
+    ["home", "Home", ico("home")],
+    ["orders", "Orders", ico("orders")],
+    ["users", "Users", ico("users")],
+    ["hub-store", "Store", ico("store")],
+    ["hub-settings", "Settings", ico("gear")],
+  ];
+  const bar = document.createElement("nav");
+  bar.className = "tabbar"; bar.id = "tabbar";
+  bar.innerHTML = TABS.map(([v, label, i]) => `<button class="tab" data-view="${v}">${i}<span>${label}</span></button>`).join("");
+  document.body.appendChild(bar);
+
+  const GROUP = {
+    home: "home", orders: "orders", bans: "orders", bannedreqs: "orders", users: "users",
+    "hub-store": "hub-store", courses: "hub-store", offers: "hub-store", delivery: "hub-store", logs: "hub-store", menu: "hub-store",
+    "hub-messages": "hub-store", broadcast: "hub-store", sms: "hub-store", extratexts: "hub-store",
+    "hub-settings": "hub-settings", setup: "hub-settings", settings: "hub-settings", appupdate: "hub-settings",
+  };
+  const prev = window.highlightNav;
+  window.highlightNav = v => {
+    prev(v);
+    const g = GROUP[v];
+    document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.view === g));
+  };
+  highlightNav(view);
+})();
+</script>
+'''
+
+
 def _apply_theme(html):
-    """Dashboard HTML में theme, bottom tabs और animations जोड़ता है। कुछ न मिले तो चुपचाप छोड़ देता है।"""
+    """Dashboard को नया लुक देता है: dark/black-white थीम, sections, hero card, bottom tabs, animations।"""
     if "</style>" in html:
-        html = html.replace("</style>", THEME_CSS + "\n</style>", 1)
-    # theme button: clock से पहले
+        html = html.replace("</style>", THEME_CSS + REDESIGN_CSS + "\n</style>", 1)
     html = html.replace(
         '<div class="mono dim" id="clock"></div>',
         '<button class="icon-btn" id="theme-btn" aria-label="Change theme"></button>\n  <div class="mono dim" id="clock"></div>', 1)
-    # viewport: phone पर सही साइज़
     if "</body>" in html:
-        html = html.replace("</body>", THEME_HTML + "\n</body>", 1)
+        html = html.replace("</body>", THEME_HTML + REDESIGN_HTML + "\n</body>", 1)
     return html
