@@ -14,6 +14,8 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone, timedelta
+import extra_features
+extra_features.install(globals())
 
 # .env फाइल से टोकन लोड करने के लिए
 from dotenv import load_dotenv
