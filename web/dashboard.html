@@ -474,7 +474,7 @@ async function pollFeedJob(){
 const RENDER = {
   appupdate: c => {
     if(!c.configured){
-      $("#list").innerHTML = `<div class="card"><h3>App update</h3><p class="sub-h">Bot setup में "GitHub repo" भरें (जैसे ravi/now-app), फिर यहाँ आएँ।</p></div>`;
+      $("#list").innerHTML = `<div class="card"><h3>App update</h3><p class="sub-h">Fill in "GitHub repo" in Bot setup (e.g. ravi/now-app), then come back here.</p></div>`;
       return;
     }
     const status = c.available
@@ -491,7 +491,7 @@ const RENDER = {
         ${c.published ? `<div class="kv"><div>Published</div><div class="mono">${esc(c.published)}</div></div>` : ""}
         ${c.error ? `<p class="sub-h" style="color:var(--bad)">${esc(c.error)}</p>` : ""}
         ${c.notes ? `<div class="label-s" style="margin-top:14px">Release notes</div><pre class="mono" style="white-space:pre-wrap;margin:0;color:var(--muted)">${esc(c.notes)}</pre>` : ""}
-        <p class="sub-h" style="margin-top:14px">अपडेट दिखने पर ऐप को अगले एक मिनट में नोटिस मिल जाएगा। ऐप में Install दबाने पर Android की install screen खुलेगी।</p>
+        <p class="sub-h" style="margin-top:14px">The app will notice the update shortly. Tapping Install in the app opens the Android install screen.</p>
         <div style="margin-top:14px;display:flex;justify-content:flex-end"><button class="btn primary" data-act="check-app-update">Check GitHub now</button></div>
       </div>`;
   },
@@ -746,7 +746,7 @@ const RENDER = {
     const sec = document.getElementById("wh-secret"), out = document.getElementById("wh-url");
     const refreshUrl = () => {
       const s = sec.value.trim();
-      out.value = s ? base + s : "Generate दबाएं या secret डालें";
+      out.value = s ? base + s : "Press Generate or enter a secret";
     };
     sec.oninput = refreshUrl;
     refreshUrl();

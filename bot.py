@@ -114,7 +114,7 @@ if MONGO_URI:
         _boot_client = pymongo.MongoClient(MONGO_URI, serverSelectionTimeoutMS=8000)
         _boot_db = _boot_client.get_database(MONGO_DB_NAME)
     except Exception as e:
-        print(f"⚠️ MongoDB URL समझ नहीं आया: {e}")
+        print(f"⚠️ Could not understand the MongoDB URL: {e}")
 
 def load_bot_config(db=None):
     """MongoDB की "bot_config" से settings पढ़ता है। Environment variables भी fallback हैं।"""
@@ -237,7 +237,7 @@ def is_admin(uid):
 DB_READY = False
 try:
     if not MONGO_URI:
-        raise RuntimeError("MongoDB URL अभी सेट नहीं है")
+        raise RuntimeError("MongoDB URL is not set yet")
     mongo_client = _boot_client
     mongo_client.admin.command("ping")
     db = mongo_client.get_database(MONGO_DB_NAME)
@@ -273,12 +273,12 @@ try:
     print(f"✅ MongoDB Connected! (Database: {MONGO_DB_NAME})")
 except Exception as e:
     print(f"❌ MongoDB Error: {e}")
-    print("⚠️ Dashboard खुलेगा ताकि आप 'Add Bot / Setup' में MongoDB URL ठीक कर सकें।")
+    print("⚠️ The dashboard will open so you can fix the MongoDB URL in 'Add Bot / Setup'.")
 
 # ==========================================
 BOT_CONFIGURED = BOT_CONFIGURED and DB_READY
 if not BOT_CONFIGURED:
-    print("⚠️ Setup mode: Dashboard खोलें और 'Add Bot / Setup' में settings भरें।")
+    print("⚠️ Setup mode: open the dashboard and fill in the settings under 'Add Bot / Setup'.")
 
 # 🚀 SMART CACHE SYSTEM
 # ==========================================
@@ -471,7 +471,7 @@ bot.send_media_group = orig_send_media_group
 FLOW_LAST = {}
 flow_lock = threading.Lock()
 BOT_BUILD = "flow-v3 · 2026-12-17 (auto-delete + wait messages)"
-WAIT_TEXT = "⏳ <i>1 सेकंड रुकें… जानकारी ला रहे हैं</i>"
+WAIT_TEXT = "⏳ <i>Please wait…</i>"
 
 def flow_replace(chat_id, new_msg_id=None):
     """चैट का पिछला flow मैसेज हटाता है; new_msg_id नया 'current' बनता है (None = सिर्फ़ हटाओ)"""
@@ -634,9 +634,9 @@ def is_banned(user_id=None, username=None):
 def set_ban(target_raw, hours=None, reason=""):
     """hours=None मतलब permanent; वरना इतने घंटे तक ban"""
     kind, val = parse_ban_target(target_raw)
-    if not kind: raise ValueError("User ID (सिर्फ़ numbers) या @username डालें")
+    if not kind: raise ValueError("Enter a User ID (numbers only) or @username")
     uid, uname = _resolve_user(kind, val)
-    if uid is None and not uname: raise ValueError("यूज़र नहीं मिला")
+    if uid is None and not uname: raise ValueError("User not found")
     banned_col.delete_many(_ban_match(uid, uname))
     now = time.time()
     banned_col.insert_one({
@@ -649,7 +649,7 @@ def set_ban(target_raw, hours=None, reason=""):
 
 def unban_user(target_raw):
     kind, val = parse_ban_target(target_raw)
-    if not kind: raise ValueError("User ID (सिर्फ़ numbers) या @username डालें")
+    if not kind: raise ValueError("Enter a User ID (numbers only) or @username")
     uid, uname = _resolve_user(kind, val)
     n = banned_col.delete_many(_ban_match(uid, uname)).deleted_count
     BAN_CACHE["ts"] = 0.0
@@ -722,11 +722,11 @@ def update_channel_order_status(order, status_type, extra_text=""):
     ch_name = f"\n📺 <b>Channel:</b> {course.get('channel_name')}" if course and course.get("channel_name") else ""
 
     if status_type == "EXPIRED":
-        new_text = f"🔴 <b>[UNPAID / QR EXPIRED]</b>\n\n👤 <b>User:</b> {user_mention}\n🔖 <b>Order ID:</b> <code>{order['order_id']}</code>\n📚 <b>Pack:</b> <code>{order['course_id']}</code>{ch_name}\n💰 <b>Amount:</b> ₹{order['amount']}{discount_info}\n⏰ <b>Initiated at:</b> {order.get('created_at_str', '')}\n⏳ <b>Status:</b> ⚠️ 10 मिनट में पेमेंट नहीं आई (स्क्रीनशॉट पेंडिंग)"
+        new_text = f"🔴 <b>[UNPAID / QR EXPIRED]</b>\n\n👤 <b>User:</b> {user_mention}\n🔖 <b>Order ID:</b> <code>{order['order_id']}</code>\n📚 <b>Pack:</b> <code>{order['course_id']}</code>{ch_name}\n💰 <b>Amount:</b> ₹{order['amount']}{discount_info}\n⏰ <b>Initiated at:</b> {order.get('created_at_str', '')}\n⏳ <b>Status:</b> ⚠️ Payment not received within 10 minutes (screenshot pending)"
     elif status_type == "AUTO_VERIFIED":
-        new_text = f"🟢 <b>[PAYMENT COMPLETED & AUTO-DELIVERED]</b>\n\n👤 <b>User:</b> {user_mention}\n🔖 <b>Order ID:</b> <code>{order['order_id']}</code>\n📚 <b>Pack:</b> <code>{order['course_id']}</code>{ch_name}\n💰 <b>Amount Paid:</b> ₹{order['amount']}{discount_info}\n⏰ <b>Delivered at:</b> {get_ist_time()}\n⚡ <b>Status:</b> ✅ ऑटो-वेरिफाइड (SMS द्वारा)\n\n📩 <code>{extra_text[:180]}</code>"
+        new_text = f"🟢 <b>[PAYMENT COMPLETED & AUTO-DELIVERED]</b>\n\n👤 <b>User:</b> {user_mention}\n🔖 <b>Order ID:</b> <code>{order['order_id']}</code>\n📚 <b>Pack:</b> <code>{order['course_id']}</code>{ch_name}\n💰 <b>Amount Paid:</b> ₹{order['amount']}{discount_info}\n⏰ <b>Delivered at:</b> {get_ist_time()}\n⚡ <b>Status:</b> ✅ Auto-verified (via SMS)\n\n📩 <code>{extra_text[:180]}</code>"
     elif status_type == "MANUAL_APPROVED":
-        new_text = f"✅ <b>[MANUAL-APPROVED & DELIVERED]</b>\n\n👤 <b>User:</b> {user_mention}\n🔖 <b>Order ID:</b> <code>{order['order_id']}</code>\n📚 <b>Pack:</b> <code>{order['course_id']}</code>{ch_name}\n💰 <b>Amount:</b> ₹{order['amount']}{discount_info}\n⏰ <b>Approved at:</b> {get_ist_time()}\n⚡ <b>Status:</b> ✅ एडमिन द्वारा अप्रूव किया गया"
+        new_text = f"✅ <b>[MANUAL-APPROVED & DELIVERED]</b>\n\n👤 <b>User:</b> {user_mention}\n🔖 <b>Order ID:</b> <code>{order['order_id']}</code>\n📚 <b>Pack:</b> <code>{order['course_id']}</code>{ch_name}\n💰 <b>Amount:</b> ₹{order['amount']}{discount_info}\n⏰ <b>Approved at:</b> {get_ist_time()}\n⚡ <b>Status:</b> ✅ Approved by admin"
     elif status_type == "CANCELLED":
         new_text = f"❌ <b>[ORDER CANCELLED]</b>\n\n👤 <b>User:</b> {user_mention}\n🔖 <b>Order ID:</b> <code>{order['order_id']}</code>\n📚 <b>Pack:</b> <code>{order['course_id']}</code>{ch_name}\n💰 <b>Amount:</b> ₹{order['amount']}\n⏰ <b>Cancelled at:</b> {get_ist_time()}"
     else: return
@@ -977,7 +977,7 @@ def backfill_live_feed():
             if stop:
                 status = "stopped"; break
             if not get_live_cfg()["enabled"]:
-                status, msg = "stopped", "Live feed बंद है"; break
+                status, msg = "stopped", "Live feed is off"; break
             cid = str(p.get("item_info", "")).split(" | ")[0]
             course = courses_col.find_one({"course_id": cid}, {"channel_name": 1, "title": 1, "secret_text": 1, "channel_id": 1, "channel_ids": 1}) or {}
             ok = post_live_feed(feed_display_name(p.get("username", ""), p.get("user_id")), purchase_amount(p),
@@ -1454,7 +1454,7 @@ ADMIN_CATEGORIES = {
         ("🚫 Ban / Unban", "admin_ban_menu"),
     ]),
 }
-ADMIN_HOME_TEXT = "🛠 <b>Admin Panel</b>\nनीचे से कैटेगरी चुनें"
+ADMIN_HOME_TEXT = "🛠 <b>Admin Panel</b>\nChoose a category below"
 
 def admin_home_markup():
     m = InlineKeyboardMarkup()
@@ -1469,7 +1469,7 @@ def show_menu_btns(chat_id, msg_id):
     btns = get_menu_cfg()
     kinds = {"my_orders": "My Order List", "link": "link", "message": "message"}
     lines = [f"{i + 1}. {esc_html(b['text'])} <i>({kinds.get(b.get('action'), '')})</i>" for i, b in enumerate(btns)]
-    txt = "📱 <b>Bottom Menu Buttons</b>\n\n" + ("\n".join(lines) if lines else "अभी कोई बटन नहीं है।")
+    txt = "📱 <b>Bottom Menu Buttons</b>\n\n" + ("\n".join(lines) if lines else "No buttons yet.")
     m = InlineKeyboardMarkup()
     for i, b in enumerate(btns):
         m.row(InlineKeyboardButton(f"🗑 {b['text'][:40]}", callback_data=f"menubtn_del_{i}"))
@@ -1483,7 +1483,7 @@ def show_admin_category(chat_id, msg_id, key):
     for label, cb in items:
         m.row(InlineKeyboardButton(label, callback_data=cb))
     m.row(InlineKeyboardButton("🔙 Back", callback_data="admin_home"))
-    bot.edit_message_text(f"<b>{title}</b>\nपसंद का ऑप्शन चुनें:", chat_id=chat_id, message_id=msg_id, reply_markup=m, parse_mode="HTML")
+    bot.edit_message_text(f"<b>{title}</b>\nChoose an option:", chat_id=chat_id, message_id=msg_id, reply_markup=m, parse_mode="HTML")
 
 
 # ==========================================
@@ -1501,7 +1501,7 @@ def cancel_command(message):
     uid = message.chat.id
     clear_user_state(uid)
     admin_data.pop(uid, None)
-    bot.send_message(uid, "❌ <b>Cancelled.</b>\nकोई भी चल रहा process रोक दिया गया है। /start भेजें।", parse_mode="HTML", msg_type="general")
+    bot.send_message(uid, "❌ <b>Cancelled.</b>\nAny ongoing process has been stopped. Send /start.", parse_mode="HTML", msg_type="general")
 
 @bot.message_handler(commands=["start"])
 def start_command(message):
@@ -1868,12 +1868,12 @@ def handle_all_messages(message):
             tgt = message.text.strip()
             kind, _ = parse_ban_target(tgt)
             if not kind:
-                return bot.send_message(chat_id, "❌ सही User ID (सिर्फ़ numbers) या @username भेजें।", parse_mode="HTML")
+                return bot.send_message(chat_id, "❌ Send a valid User ID (numbers only) or @username.", parse_mode="HTML")
             if step == "UNBAN_TARGET":
                 admin_data.pop(chat_id, None)
                 try:
                     n = unban_user(tgt)
-                    bot.send_message(chat_id, f"✅ <b>Unban हो गया।</b> ({n} record हटाए)", parse_mode="HTML")
+                    bot.send_message(chat_id, f"✅ <b>Unbanned.</b> ({n} records removed)", parse_mode="HTML")
                 except Exception as e:
                     bot.send_message(chat_id, f"❌ {e}", parse_mode="HTML")
                 return
@@ -1883,21 +1883,21 @@ def handle_all_messages(message):
                  .row(InlineKeyboardButton("1 hour", callback_data="ban_dur_1"), InlineKeyboardButton("24 hours", callback_data="ban_dur_24"))
                  .row(InlineKeyboardButton("7 days", callback_data="ban_dur_168"), InlineKeyboardButton("30 days", callback_data="ban_dur_720"))
                  .row(InlineKeyboardButton("♾ Permanent", callback_data="ban_dur_perm")))
-            bot.send_message(chat_id, "⏱ <b>कितने समय के लिए ban करें?</b>", reply_markup=m, parse_mode="HTML")
+            bot.send_message(chat_id, "⏱ <b>How long should the ban last?</b>", reply_markup=m, parse_mode="HTML")
             return
         elif step == "MBTN_NAME":
             name = message.text.strip()[:64]
-            if not name: return bot.send_message(chat_id, "❌ Button name खाली नहीं हो सकता।", parse_mode="HTML")
+            if not name: return bot.send_message(chat_id, "❌ Button name cannot be empty.", parse_mode="HTML")
             admin_data[chat_id]["mbtn_name"] = name
             admin_data[chat_id]["step"] = "MBTN_TEXT"
-            bot.send_message(chat_id, "✏️ <b>अब वो text भेजें</b> जो बटन दबाने पर जाए.\nBold, link वगैरह Telegram के formatting से लगाकर भेज सकते हैं।", parse_mode="HTML")
+            bot.send_message(chat_id, "✏️ <b>Now send the text</b> that should be sent when the button is tapped.\nYou can use Telegram formatting such as bold and links.", parse_mode="HTML")
             return
         elif step == "MBTN_TEXT":
             body = get_formatted_text(message).strip()
-            if not body: return bot.send_message(chat_id, "❌ Text खाली नहीं हो सकता।", parse_mode="HTML")
+            if not body: return bot.send_message(chat_id, "❌ Text cannot be empty.", parse_mode="HTML")
             admin_data[chat_id]["mbtn_text"] = body[:2000]
             admin_data[chat_id]["step"] = "MBTN_LINKS"
-            bot.send_message(chat_id, "🔗 <b>Step 3:</b> Link buttons भेजें, एक लाइन में एक:\n<code>Button text - https://link</code>\nकई बटन एक साथ भेज सकते हैं। कोई link नहीं चाहिए तो <code>skip</code> भेजें।", parse_mode="HTML")
+            bot.send_message(chat_id, "🔗 <b>Step 3:</b> Send link buttons, one per line:\n<code>Button text - https://link</code>\nYou can send several buttons at once. If you don't need links, send <code>skip</code>.", parse_mode="HTML")
             return
         elif step == "MBTN_LINKS":
             raw = (message.text or "").strip()
@@ -1908,12 +1908,12 @@ def handle_all_messages(message):
                     try:
                         t, u, st = parse_btn_line(line)
                     except ValueError:
-                        return bot.send_message(chat_id, "❌ Format गलत है। हर लाइन: <code>Button text - https://link</code>", parse_mode="HTML")
+                        return bot.send_message(chat_id, "❌ Wrong format. Each line: <code>Button text - https://link</code>", parse_mode="HTML")
                     if not u.startswith("http"):
-                        return bot.send_message(chat_id, "❌ Link https:// से शुरू होना चाहिए।", parse_mode="HTML")
+                        return bot.send_message(chat_id, "❌ Link must start with https://", parse_mode="HTML")
                     links.append({"text": t[:64], "url": u, "style": st})
                 if len(links) > 8:
-                    return bot.send_message(chat_id, "❌ एक message में ज़्यादा से ज़्यादा 8 link buttons।", parse_mode="HTML")
+                    return bot.send_message(chat_id, "❌ A message can have at most 8 link buttons.", parse_mode="HTML")
             name = admin_data[chat_id].get("mbtn_name", "Button")
             body = admin_data[chat_id].get("mbtn_text", "")
             admin_data.pop(chat_id, None)
@@ -2190,7 +2190,7 @@ def handle_buttons(call):
     actor = call.from_user.id
 
     if is_banned(actor, getattr(call.from_user, "username", None)):
-        try: bot.answer_callback_query(call.id, "🚫 आप इस bot से banned हैं।", show_alert=True)
+        try: bot.answer_callback_query(call.id, "🚫 You are banned from this bot.", show_alert=True)
         except Exception: pass
         return
 
@@ -2201,7 +2201,7 @@ def handle_buttons(call):
 
     # 🔐 Admin-only बटन सिर्फ admins चला सकते हैं (Owner + Dashboard से add किए गए admins)
     if data.startswith(ADMIN_ONLY_PREFIXES) and not is_admin(actor):
-        try: bot.answer_callback_query(call.id, "⛔ इस ऑप्शन की permission आपके पास नहीं है।", show_alert=True)
+        try: bot.answer_callback_query(call.id, "⛔ You don't have permission for this option.", show_alert=True)
         except Exception: pass
         return
 
@@ -2252,9 +2252,9 @@ def handle_buttons(call):
         def _bg_my_purchases():
             purchases = list(purchases_col.find({"user_id": chat_id}))
             if not purchases:
-                bot.send_message(chat_id, "❌ तुमने अभी तक कोई कोर्स नहीं खरीदा है।", parse_mode="HTML", msg_type="general")
+                bot.send_message(chat_id, "❌ You haven't bought any course yet.", parse_mode="HTML", msg_type="general")
                 return
-            text = "🛍 <b>तुम्हारी खरीदारी (My Purchases):</b>\n\n"
+            text = "🛍 <b>Your Purchases:</b>\n\n"
             for p in purchases:
                 text += f"🔹 <b>Course:</b> {p.get('title', 'Unknown')}\n🔗 <b>Link:</b> {p.get('link', 'No link')}\n\n"
             bot.send_message(chat_id, text, parse_mode="HTML", disable_web_page_preview=True, msg_type="purchase")
@@ -2274,7 +2274,7 @@ def handle_buttons(call):
                     break
         try:
             bot.delete_message(chat_id, msg_id)
-            bot.send_message(chat_id, "❌ तुम्हारा ऑर्डर कैंसल कर दिया गया है।", parse_mode="HTML", msg_type="general")
+            bot.send_message(chat_id, "❌ Your order has been cancelled.", parse_mode="HTML", msg_type="general")
         except Exception: pass
         return
 
@@ -2310,7 +2310,7 @@ def handle_buttons(call):
         return
     if data == "menubtn_add":
         admin_data[chat_id] = {"step": "MBTN_NAME"}
-        bot.edit_message_text("✏️ <b>Step 1:</b> बटन का नाम भेजें (जैसे 📋 Help)", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+        bot.edit_message_text("✏️ <b>Step 1:</b> Send the button name (e.g. 📋 Help)", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
         return
     if data.startswith("menubtn_del_"):
         try: idx = int(data.replace("menubtn_del_", ""))
@@ -2324,25 +2324,25 @@ def handle_buttons(call):
         return
     if data == "admin_ban_menu":
         m = InlineKeyboardMarkup().row(InlineKeyboardButton("🚫 Ban user", callback_data="ban_start")).row(InlineKeyboardButton("✅ Unban user", callback_data="unban_start")).row(InlineKeyboardButton("🔙 Back", callback_data="back_to_admin"))
-        bot.edit_message_text("🚫 <b>Ban / Unban</b>\nUser ID या @username से ban या unban करें।", chat_id=chat_id, message_id=msg_id, reply_markup=m, parse_mode="HTML")
+        bot.edit_message_text("🚫 <b>Ban / Unban</b>\nBan or unban a user by User ID or @username.", chat_id=chat_id, message_id=msg_id, reply_markup=m, parse_mode="HTML")
         return
     if data in ("ban_start", "unban_start"):
         admin_data[chat_id] = {"step": "BAN_TARGET" if data == "ban_start" else "UNBAN_TARGET"}
-        bot.edit_message_text("✏️ User ID (सिर्फ़ numbers) या @username भेजें:", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+        bot.edit_message_text("✏️ Send User ID (numbers only) or @username:", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
         return
     if data.startswith("ban_dur_"):
         tgt = admin_data.get(chat_id, {}).get("ban_target")
         if not tgt:
-            bot.edit_message_text("❌ पहले user ID या username भेजें।", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+            bot.edit_message_text("❌ Send a user ID or username first.", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
             return
         code = data.replace("ban_dur_", "")
-        labels = {"1": "1 घंटे", "24": "24 घंटे", "168": "7 दिन", "720": "30 दिन", "perm": "हमेशा के लिए"}
+        labels = {"1": "1 hour", "24": "24 hours", "168": "7 days", "720": "30 days", "perm": "Permanent"}
         try:
             set_ban(tgt, None if code == "perm" else float(code))
             admin_data.pop(chat_id, None)
-            bot.edit_message_text(f"🚫 <b>Ban हो गया:</b> {labels.get(code, code)}", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+            bot.edit_message_text(f"🚫 <b>Banned:</b> {labels.get(code, code)}", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
         except Exception as e:
-            bot.edit_message_text(f"❌ Ban नहीं हुआ: {e}", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+            bot.edit_message_text(f"❌ Ban failed: {e}", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
         return
 
     if data.startswith("send_ss_"):
@@ -2409,7 +2409,7 @@ def handle_buttons(call):
                                 break
 
                 if clicked_price is not None and abs(clicked_price - final_price) > 0.01:
-                    try: bot.send_message(chat_id, f"⚠️ <b>Price Updated / कीमत बदल गई है!</b>\nCurrent price is ₹{int(final_price) if final_price.is_integer() else final_price}.", parse_mode="HTML", msg_type="general")
+                    try: bot.send_message(chat_id, f"⚠️ <b>Price Updated!</b>\nCurrent price is ₹{int(final_price) if final_price.is_integer() else final_price}.", parse_mode="HTML", msg_type="general")
                     except: pass
                     return
 
@@ -2431,7 +2431,7 @@ def handle_buttons(call):
                     try:
                         if wait_msg: bot.delete_message(chat_id, wait_msg.message_id)
                     except Exception: pass
-                    try: bot.send_message(chat_id, "⚠️ <b>इस समय बहुत सारे payments चल रहे हैं।</b>\nकृपया कुछ मिनट बाद फिर से कोशिश करें।", parse_mode="HTML", msg_type="general")
+                    try: bot.send_message(chat_id, "⚠️ <b>Too many payments are in progress right now.</b>\nPlease try again in a moment.", parse_mode="HTML", msg_type="general")
                     except Exception: pass
                     return
                 u_men = f"<a href='tg://user?id={call.from_user.id}'>{call.from_user.first_name}</a> (@{call.from_user.username or ''})"
@@ -3032,7 +3032,7 @@ def api_app_update():
         "available": available,
         "notes": (rel or {}).get("notes", ""),
         "published": (rel or {}).get("published", ""),
-        "error": "" if rel else "GitHub से जानकारी नहीं मिली। Repo नाम, token या internet जाँचें।",
+        "error": "" if rel else "Could not get info from GitHub. Check the repo name, token or internet.",
     })
 
 @app.route("/dashboard/api/app-status")
@@ -3242,7 +3242,7 @@ def api_system_settings():
 
         if was_maintenance and not is_maintenance_now:
             def broadcast_back_online():
-                msg = "✅ <b>Bot is Back Online! / बोट चालू हो गया है!</b>\n\nMaintenance is complete. You can now continue using the bot smoothly."
+                msg = "✅ <b>Bot is Back Online!</b>\n\nMaintenance is complete. You can now continue using the bot smoothly."
                 for u in users_col.find():
                     uid = u.get("user_id") or u.get("chat_id")
                     if uid and int(uid) != ADMIN_ID and not is_banned(int(uid)):
@@ -3420,10 +3420,10 @@ def api_course_price(course_id):
         amt = float(raw)
         if amt <= 0: raise ValueError
     except ValueError:
-        return jsonify({"error": "Price 0 से ज़्यादा डालें"}), 400
+        return jsonify({"error": "Enter a price greater than 0"}), 400
     amt_s = str(int(amt)) if amt.is_integer() else f"{amt:.2f}"
     res = courses_col.update_one({"course_id": course_id}, {"$set": {"amount": amt_s}})
-    if res.matched_count == 0: return jsonify({"error": "Course नहीं मिला"}), 404
+    if res.matched_count == 0: return jsonify({"error": "Course not found"}), 404
     invalidate_cache(f"course_{course_id}")
     return jsonify({"status": "success", "amount": amt_s})
 
@@ -3441,7 +3441,7 @@ def api_success_msg():
             t = str(b.get("text", "")).strip()[:64]
             u = str(b.get("url", "")).strip()
             if not t or not (u.lower() == "close" or u.startswith("http")):
-                return jsonify({"error": f"Button '{t or '?'}': link https:// से शुरू होना चाहिए (या close)"}), 400
+                return jsonify({"error": f"Button '{t or '?'}': link must start with https:// (or close)"}), 400
             buttons.append({"text": t, "url": u, "style": str(b.get("style", "")).lower()})
         def _clean_btn(x, default_text):
             x = x or {}
@@ -3469,19 +3469,19 @@ def _parse_menu_lines(txt):
     for line in str(txt or "").splitlines():
         if not line.strip(): continue
         parts = [p.strip() for p in line.split("|")]
-        if len(parts) < 2 or not parts[0]: raise ValueError(f"गलत लाइन: {line.strip()[:60]}")
+        if len(parts) < 2 or not parts[0]: raise ValueError(f"Wrong line: {line.strip()[:60]}")
         text, act = parts[0][:64], parts[1].lower()
         val = parts[2] if len(parts) > 2 else ""
         if act in ("orders", "my orders", "my_orders"):
             out.append({"text": text, "action": "my_orders", "value": ""})
         elif act == "link":
-            if not val.startswith("http"): raise ValueError(f"'{text}': link https:// से शुरू होना चाहिए")
+            if not val.startswith("http"): raise ValueError(f"'{text}': link must start with https://")
             out.append({"text": text, "action": "link", "value": val})
         elif act == "message":
-            if not val: raise ValueError(f"'{text}': message खाली नहीं हो सकता")
+            if not val: raise ValueError(f"'{text}': message cannot be empty")
             out.append({"text": text, "action": "message", "value": val[:2000]})
         else:
-            raise ValueError(f"'{text}': action 'orders', 'link' या 'message' होना चाहिए")
+            raise ValueError(f"'{text}': action must be 'orders', 'link' or 'message'")
     if len(out) > 12: raise ValueError("Maximum 12 buttons")
     return out
 
@@ -3492,11 +3492,11 @@ def _validate_menu_buttons(items):
         text = str(b.get("text", "")).strip()[:64]
         act = str(b.get("action", "")).strip()
         val = str(b.get("value", "")).strip()
-        if not text: raise ValueError("बटन का नाम खाली नहीं हो सकता")
+        if not text: raise ValueError("Button name cannot be empty")
         if act == "my_orders":
             out.append({"text": text, "action": "my_orders", "value": ""})
         elif act == "link":
-            if not val.startswith("http"): raise ValueError(f"'{text}': link https:// से शुरू होना चाहिए")
+            if not val.startswith("http"): raise ValueError(f"'{text}': link must start with https://")
             out.append({"text": text, "action": "link", "value": val})
         elif act == "message":
             links = []
@@ -3504,12 +3504,12 @@ def _validate_menu_buttons(items):
                 lt = str(l.get("text", "")).strip()[:64]
                 lu = str(l.get("url", "")).strip()
                 if not lt or not lu.startswith("http"):
-                    raise ValueError(f"'{text}': हर link button के लिए text और https:// link चाहिए")
+                    raise ValueError(f"'{text}': each link button needs text and an https:// link")
                 links.append({"text": lt, "url": lu, "style": str(l.get("style", "")).lower()})
-            if not val and not links: raise ValueError(f"'{text}': message या कम से कम एक link चाहिए")
+            if not val and not links: raise ValueError(f"'{text}': a message or at least one link is required")
             out.append({"text": text, "action": "message", "value": val[:2000], "links": links})
         else:
-            raise ValueError(f"'{text}': action गलत है")
+            raise ValueError(f"'{text}': invalid action")
     return out
 
 @app.route("/dashboard/api/menu-config", methods=["GET", "POST"])
@@ -3532,10 +3532,10 @@ def api_menu_config():
         enabled = bool(lv.get("enabled"))
         ch = str(lv.get("channel_id", "")).strip()
         if enabled and not re.fullmatch(r"-?\d{6,}", ch):
-            return jsonify({"error": "Feed channel ID सिर्फ़ numbers में डालें (जैसे -1001234567890)"}), 400
+            return jsonify({"error": "Enter the feed channel ID as numbers only (e.g. -1001234567890)"}), 400
         link = str(lv.get("share_link", "")).strip()
         if link and not link.startswith("http"):
-            return jsonify({"error": "Share link https:// से शुरू होना चाहिए"}), 400
+            return jsonify({"error": "Share link must start with https://"}), 400
         live_set = {"enabled": enabled, "channel_id": ch,
                     "share_text": str(lv.get("share_text", "")).strip()[:64] or "🔗 Join & Buy",
                     "share_link": link, "updated_at": get_ist_time()}
@@ -3562,9 +3562,9 @@ def api_menu_config():
 def api_live_backfill():
     cfg = get_live_cfg()
     if not cfg["enabled"] or not cfg["channel_id"]:
-        return jsonify({"error": "पहले Live feed ON करके channel ID save करें"}), 400
+        return jsonify({"error": "Turn Live feed ON and save the channel ID first"}), 400
     if not start_backfill_job():
-        return jsonify({"error": "पहले से भेजा जा रहा है"}), 409
+        return jsonify({"error": "Already sending"}), 409
     return jsonify({"status": "started"})
 
 @app.route("/dashboard/api/live-feed/status")
@@ -3577,7 +3577,7 @@ def api_live_status():
 def api_live_stop():
     with LIVE_JOB_LOCK:
         if LIVE_JOB["status"] not in ("running", "stopping"):
-            return jsonify({"error": "कुछ चल नहीं रहा"}), 400
+            return jsonify({"error": "Nothing is running"}), 400
         LIVE_JOB.update(stop=True, status="stopping")
     return jsonify({"status": "stopping"})
 
@@ -3859,23 +3859,23 @@ def api_config():
 
     d = request.get_json(silent=True) or {}
     if not DASHBOARD_PASSWORD and str(d.get("SETUP_CODE", "")).strip() != SETUP_CODE:
-        return jsonify({"error": "Setup code गलत है। Terminal में दिखा 6-digit code डालें।"}), 403
+        return jsonify({"error": "Wrong setup code. Enter the 6-digit code shown in the terminal."}), 403
 
     # ---- 1. MongoDB + dashboard login (boot file में जाते हैं) ----
     boot_new = {}
     uri = str(d.get("MONGO_URI") or "").strip()
     if uri and "•" not in uri:
         if not re.match(r"^mongodb(\+srv)?://\S+$", uri):
-            return jsonify({"error": "MongoDB URL 'mongodb://' या 'mongodb+srv://' से शुरू होना चाहिए।"}), 400
+            return jsonify({"error": "MongoDB URL must start with 'mongodb://' or 'mongodb+srv://'."}), 400
     else:
         uri = MONGO_URI
     if not uri:
-        return jsonify({"error": "MongoDB URL भरें।"}), 400
+        return jsonify({"error": "Enter the MongoDB URL."}), 400
     boot_new["MONGO_URI"] = uri  # हमेशा सेव, ताकि boot file अपने-आप पूरी रहे
 
     name = str(d.get("MONGO_DB_NAME") or "").strip() or MONGO_DB_NAME
     if not re.fullmatch(r"[A-Za-z0-9_\-]{1,63}", name):
-        return jsonify({"error": "Database name में सिर्फ़ letters, numbers, - या _ हों।"}), 400
+        return jsonify({"error": "Database name can only contain letters, numbers, - or _."}), 400
     boot_new["MONGO_DB_NAME"] = name
 
     uname = str(d.get("DASHBOARD_USERNAME") or "").strip() or DASHBOARD_USERNAME
@@ -3884,24 +3884,24 @@ def api_config():
     pw = str(d.get("DASHBOARD_PASSWORD") or "")
     if pw:
         if len(pw) < 8 or pw == "changeme123":
-            return jsonify({"error": "Dashboard password कम से कम 8 अक्षर का हो।"}), 400
+            return jsonify({"error": "Dashboard password must be at least 8 characters."}), 400
         boot_new["DASHBOARD_PASSWORD"] = pw
     if not (pw or DASHBOARD_PASSWORD):
-        return jsonify({"error": "Dashboard password भरें।"}), 400
+        return jsonify({"error": "Enter a dashboard password."}), 400
     boot_new["DASHBOARD_PASSWORD"] = pw or DASHBOARD_PASSWORD
 
     try:
         target_db = _check_mongo(uri, name)
     except Exception as e:
-        return jsonify({"error": "MongoDB से connect नहीं हो पा रहा। URL और password जाँचें, और Atlas में Network Access सही है या नहीं देखें. (" + str(e)[:160] + ")"}), 400
+        return jsonify({"error": "Could not connect to MongoDB. Check the URL and password, and that Network Access in Atlas is correct. (" + str(e)[:160] + ")"}), 400
 
     # पुराना डेटा मिला या नहीं, यह पहले जाँचते हैं। कुछ न मिले तो कुछ भी सेव नहीं होता।
     try:
         found = {c: target_db[c].estimated_document_count() for c in ("courses", "users", "purchases", "orders")}
     except Exception as e:
-        return jsonify({"error": "Database से डेटा नहीं पढ़ पा रहा: " + str(e)[:160] + ". कुछ सेव नहीं किया गया है।"}), 400
+        return jsonify({"error": "Could not read data from the database: " + str(e)[:160] + ". Nothing was saved."}), 400
     if not any(found.values()):
-        return jsonify({"error": f"इस database ('{name}') में पुराना डेटा नहीं मिला। Database नाम और URL जाँचें। कुछ सेव नहीं किया गया है।"}), 400
+        return jsonify({"error": f"No existing data found in this database ('{name}'). Check the database name and URL. Nothing was saved."}), 400
 
     # ---- 2. Bot settings (MongoDB के settings doc में जाती हैं) ----
     cur = load_bot_config(target_db)
@@ -3917,7 +3917,7 @@ def api_config():
         if k == "BOT_TOKEN" and not re.fullmatch(r"\d{5,}:[A-Za-z0-9_-]{20,}", v):
             return jsonify({"error": "Bot token looks wrong. Paste the full token from BotFather."}), 400
         if k == "APP_GITHUB_REPO" and v and not re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+", v):
-            return jsonify({"error": "GitHub repo 'owner/repo' जैसा होना चाहिए, जैसे ravi/now-app"}), 400
+            return jsonify({"error": "GitHub repo must look like 'owner/repo', e.g. ravi/now-app"}), 400
         if k == "APP_GITHUB_TOKEN" and (not v or "•" in v):
             if cur.get("APP_GITHUB_TOKEN"):
                 new["APP_GITHUB_TOKEN"] = cur["APP_GITHUB_TOKEN"]
@@ -3966,7 +3966,7 @@ LOGIN_HTML = _load_web("login.html")
 def dashboard_login():
     ip = request.remote_addr or "?"
     if _login_blocked(ip):
-        return jsonify({"error": "बहुत बार गलत कोशिश हुई। 15 मिनट बाद फिर कोशिश करें।"}), 429
+        return jsonify({"error": "Too many wrong attempts. Try again after 15 minutes."}), 429
     d = request.get_json(silent=True) or {}
     u = str(d.get("username") or "").strip()
     p = str(d.get("password") or "")
@@ -3978,7 +3978,7 @@ def dashboard_login():
         _login_fail.pop(ip, None)
         return jsonify({"ok": True})
     _login_fail.setdefault(ip, []).append(time.time())
-    return jsonify({"error": "Username या password गलत है।"}), 401
+    return jsonify({"error": "Wrong username or password."}), 401
 
 @app.route("/dashboard/logout", methods=["POST"])
 def dashboard_logout():
@@ -3990,7 +3990,7 @@ def dashboard_logout():
 def api_update_code():
     """GitHub से नया code लाता है (git pull) और ज़रूरत हो तो packages लगाकर बोट को restart करता है"""
     if not os.path.isdir(os.path.join(APP_DIR, ".git")):
-        return jsonify({"error": "यह फोल्डर GitHub से clone किया हुआ नहीं है (.git नहीं मिला)। पहले git clone करें।"}), 400
+        return jsonify({"error": "This folder was not cloned from GitHub (.git not found). Run git clone first."}), 400
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}  # password न माँगे, बस error दे
     def git(*args, timeout=120):
         return subprocess.run(["git", *args], cwd=APP_DIR, capture_output=True, text=True, timeout=timeout, env=env)
@@ -4000,7 +4000,7 @@ def api_update_code():
         # इसलिए पहले पुरानी फ़ाइल का backup लेते हैं, फिर GitHub वाला code सीधे लेते हैं.
         fetch = git("fetch", "--quiet", timeout=120)
         if fetch.returncode != 0:
-            return jsonify({"error": "GitHub से connect नहीं हो पाया। Internet या GitHub login जाँचें.",
+            return jsonify({"error": "Could not connect to GitHub. Check the internet or GitHub login.",
                             "details": (fetch.stdout + fetch.stderr).strip()[-800:]}), 400
         try:
             import shutil
@@ -4009,22 +4009,22 @@ def api_update_code():
             pass
         pull = git("reset", "--hard", "@{u}", timeout=120)
         if pull.returncode != 0:
-            return jsonify({"error": "Git pull नहीं हो पाया। Server पर कोई local बदलाव या GitHub login की दिक्कत हो सकती है.",
+            return jsonify({"error": "Git pull failed. There may be a local change on the server or a GitHub login problem.",
                             "details": (pull.stdout + pull.stderr).strip()[-800:]}), 400
         after = git("rev-parse", "HEAD", timeout=30).stdout.strip()
         if before == after:
-            return jsonify({"status": "up_to_date", "message": "पहले से नवीनतम code है। कुछ नहीं बदला।"})
+            return jsonify({"status": "up_to_date", "message": "Already on the latest code. Nothing changed."})
         changed = git("diff", "--name-only", before, after, timeout=30).stdout
         if "requirements.txt" in changed:
             pip = subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"],
                                  cwd=APP_DIR, capture_output=True, text=True, timeout=600)
             if pip.returncode != 0:
-                return jsonify({"error": "Code आ गया, पर packages नहीं लग पाए। Restart नहीं किया गया।",
+                return jsonify({"error": "Code updated, but packages could not be installed. The bot was not restarted.",
                                 "details": (pip.stdout + pip.stderr).strip()[-800:]}), 500
     except Exception as e:
-        return jsonify({"error": "Update में दिक्कत आई: " + str(e)[:200]}), 500
+        return jsonify({"error": "Update failed: " + str(e)[:200]}), 500
     threading.Thread(target=_restart_later, daemon=True).start()
-    return jsonify({"status": "updated", "message": "नया code आ गया। बोट restart हो रहा है, कुछ सेकंड में नया page खुलेगा।"})
+    return jsonify({"status": "updated", "message": "New code received. The bot is restarting; the new page will open shortly."})
 
 @app.route("/dashboard")
 def dashboard_page():
@@ -4089,7 +4089,7 @@ extra_features.install(globals())
 if __name__ == "__main__":
     print(f"🟢 BOT BUILD: {BOT_BUILD}", flush=True)
     if not DASHBOARD_PASSWORD:
-        print(f"🔐 पहली बार setup: Dashboard में यह 6-digit code डालें → {SETUP_CODE}", flush=True)
+        print(f"🔐 First-time setup: enter this 6-digit code in the dashboard → {SETUP_CODE}", flush=True)
     if BOT_CONFIGURED:
         # सारी settings पूरी हों तो ही बोट चलता है
         try: BOT_USERNAME = bot.get_me().username
@@ -4099,7 +4099,7 @@ if __name__ == "__main__":
         threading.Thread(target=global_memory_cleanup, daemon=True).start()
         threading.Thread(target=start_polling, daemon=True).start()
     else:
-        print("🛠 Setup mode: Dashboard में 'Add Bot / Setup' खोलें और settings भरें।", flush=True)
+        print("🛠 Setup mode: open 'Add Bot / Setup' in the dashboard and fill in the settings.", flush=True)
 
     threading.Thread(target=load_sampler, daemon=True).start()
     # Dashboard हमेशा चलता है, ताकि settings वहीं से भरी जा सकें
