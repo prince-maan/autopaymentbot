@@ -1,4 +1,4 @@
-# Telegram Store Bot
+# Telegram Auto UPI payments Bot
 
 A self-hosted Telegram shop bot for selling digital courses, files and private-channel access.
 Customers pay by UPI QR code, payments are verified automatically from bank SMS (or approved by an admin),
