@@ -470,6 +470,8 @@ bot.send_media_group = orig_send_media_group
 # ==========================================
 FLOW_LAST = {}
 flow_lock = threading.Lock()
+BOT_BUILD = "flow-v3 · 2026-12-17 (auto-delete + wait messages)"
+WAIT_TEXT = "⏳ <i>1 सेकंड रुकें… जानकारी ला रहे हैं</i>"
 
 def flow_replace(chat_id, new_msg_id=None):
     """चैट का पिछला flow मैसेज हटाता है; new_msg_id नया 'current' बनता है (None = सिर्फ़ हटाओ)"""
@@ -821,6 +823,7 @@ def find_menu_button(text):
 def handle_menu_action(user_id, btn, first_name):
     act = btn.get("action")
     if act == "my_orders":
+        flow_wait(user_id)
         send_my_orders(user_id, first_name)
     elif act == "link" and str(btn.get("value", "")).startswith("http"):
         m = InlineKeyboardMarkup().row(kbtn(btn["text"], url=btn["value"]))
@@ -896,7 +899,9 @@ def send_my_orders(user_id, first_name):
     if len(text) > 3900: text = text[:3900] + "…"
     link = CHAT_LINK if str(CHAT_LINK).startswith(("http", "tg://")) else f"tg://user?id={ADMIN_ID}"
     markup = InlineKeyboardMarkup().row(kbtn("💬 Contact Admin", url=link))
-    try: orig_send_message(user_id, text, parse_mode="HTML", reply_markup=markup, disable_web_page_preview=True)
+    try:
+        _sent = orig_send_message(user_id, text, parse_mode="HTML", reply_markup=markup, disable_web_page_preview=True)
+        flow_replace(user_id, _sent.message_id)
     except Exception as e:
         print(f"⚠️ My Orders HTML error: {e}", flush=True)
         try: orig_send_message(user_id, re.sub(r"<[^>]*>", "", text), reply_markup=markup, disable_web_page_preview=True)
@@ -1081,6 +1086,14 @@ def send_html_safe(chat_id, text, markup=None, protect=False):
         print(f"⚠️ HTML send failed, plain fallback: {e}", flush=True)
         plain = re.sub(r"<[^>]*>", "", text)
         return bot.send_message(chat_id, plain, reply_markup=markup, protect_content=protect, msg_type="purchase")
+
+def flow_wait(chat_id, text=None):
+    """धीमे काम से पहले छोटा 'रुकें' मैसेज भेजता है. असली जवाब आते ही flow_replace इसे हटा देता है"""
+    try:
+        m = orig_send_message(chat_id, text or WAIT_TEXT, parse_mode="HTML")
+        flow_replace(chat_id, m.message_id)
+    except Exception as e:
+        print(f"ℹ️ wait message skipped: {e}", flush=True)
 
 def send_flow_msg(chat_id, text, markup=None, photo="", protect=False):
     """Flow मैसेज: photo (अगर सेट हो) के साथ, वरना text. Photo fail हो तो text भेजता है"""
@@ -4074,6 +4087,7 @@ import extra_features
 extra_features.install(globals())
 
 if __name__ == "__main__":
+    print(f"🟢 BOT BUILD: {BOT_BUILD}", flush=True)
     if not DASHBOARD_PASSWORD:
         print(f"🔐 पहली बार setup: Dashboard में यह 6-digit code डालें → {SETUP_CODE}", flush=True)
     if BOT_CONFIGURED:

@@ -149,6 +149,7 @@ def install(g):
             return 10
 
     flow_replace = g["flow_replace"]
+    flow_wait = g["flow_wait"]
 
     def send_clean(chat_id, text, reply_markup=None, msg_type="general"):
         """Re-Join / Transfer का हर नया मैसेज आए तो पिछला flow मैसेज अपने-आप हटता है"""
@@ -241,6 +242,7 @@ def install(g):
         send_clean(user_id, tx["rejoin_intro"], reply_markup=markup)
 
     def run_rejoin_check(chat_id, user_id):
+        flow_wait(chat_id)
         info = inspect_user_channels(user_id)
         lines = ["📋 <b>Your Channel Status</b>\n"]
         if info["joined"]:
@@ -304,6 +306,7 @@ def install(g):
         send_clean(chat_id, get_extra_texts()["rejoin_banned_req"].replace("{channel}", esc_html(ch_name)))
 
     def handle_rejoin_do(chat_id, user_id, course_id, channel_id):
+        flow_wait(chat_id)
         if not is_rejoin_enabled():
             send_clean(chat_id, "⚠️ <b>Re-Join is currently disabled.</b>")
             return
@@ -521,7 +524,8 @@ def install(g):
         markup.row(kbtn("💬 Contact Admin", url=link))
 
         try:
-            orig_send_message(user_id, text, parse_mode="HTML", reply_markup=markup, disable_web_page_preview=True)
+            _sent = orig_send_message(user_id, text, parse_mode="HTML", reply_markup=markup, disable_web_page_preview=True)
+            flow_replace(user_id, _sent.message_id)
         except Exception:
             try:
                 orig_send_message(user_id, re.sub(r"<[^>]*>", "", text), reply_markup=markup, disable_web_page_preview=True)
