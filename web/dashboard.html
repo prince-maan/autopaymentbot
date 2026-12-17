@@ -295,15 +295,15 @@ function settleConfirm(v){
 
 /* ============ navigation ============ */
 const NAV = [
-  ["Overview", [["home", "Dashboard", "users"]]],
+  ["Overview", [["home", "Dashboard", "users"], ["stats", "Customers", "users"]]],
   ["Sales", [["orders", "Orders", "check"], ["users", "Users & purchases", "users"], ["bans", "Ban list", "users"]]],
   ["Store", [["courses", "Courses", "check"], ["delivery", "Post-purchase message", "check"], ["offers", "Offers", "check"], ["logs", "Channel logs", "check"]]],
   ["Messaging", [["broadcast", "Broadcast", "check"], ["menu", "Menu & live feed", "check"], ["sms", "SMS pool & trigger", "check"]]],
   ["System", [["setup", "Bot setup", "check"], ["appupdate", "App update", "check"], ["settings", "Bot settings", "check"]]],
 ];
-const TITLES = {home: "Dashboard", orders: "Orders", users: "Users & purchases", courses: "Courses", offers: "Offers",
+const TITLES = {home: "Dashboard", stats: "Customers", orders: "Orders", users: "Users & purchases", courses: "Courses", offers: "Offers",
   menu: "Menu & live feed", bans: "Ban list", delivery: "Post-purchase message", logs: "Channel logs", broadcast: "Broadcast", sms: "SMS pool & trigger", settings: "Bot settings", setup: "Bot setup", search: "Search"};
-const SUBS = {home: "Overview of today's store activity.", orders: "Approve or cancel payment requests.",
+const SUBS = {home: "Overview of today's store activity.", stats: "How many customers bought each pack or channel.", orders: "Approve or cancel payment requests.",
   users: "Every user and the courses they bought.", courses: "Browse, inspect and remove packs.",
   menu: "Bottom buttons in the bot and the public live purchase feed.", bans: "Block users by ID or @username, for a set time or forever.", delivery: "Text and buttons shown right after a payment.", offers: "Discount links for customers.", logs: "Channel join requests.", broadcast: "Message all users, and remove sent messages.",
   sms: "Bank SMS pool and manual payment trigger.", settings: "Maintenance and auto-clean options.", setup: "MongoDB link, bot token, IDs and payment details. Saving restarts the bot."};
@@ -337,6 +337,7 @@ const SHELL = {
       <div><button class="btn primary" data-act="create-offer">Create offer</button></div>
     </div></div><div id="list"></div>`,
   logs: () => `<div id="list"></div>`,
+  stats: () => `<div id="list"></div>`,
   broadcast: () => `<div class="card"><h3>New broadcast</h3><p class="sub-h">Sent to every user. HTML tags like &lt;b&gt; are supported.</p>
     <textarea id="bc-msg" placeholder="Write your message…"></textarea>
     <div style="margin-top:12px;display:flex;justify-content:flex-end"><button class="btn primary" data-act="send-broadcast">Send to all users</button></div></div>
@@ -363,6 +364,7 @@ const FETCH = {
   courses: () => api("/dashboard/api/courses"),
   offers: () => api("/dashboard/api/offers"),
   logs: () => api("/dashboard/api/channel-logs"),
+  stats: () => api("/dashboard/api/stats"),
   broadcast: () => api("/dashboard/api/broadcasts"),
   sms: () => api("/dashboard/api/sms-pool"),
   settings: () => api("/dashboard/api/system-settings"),
@@ -628,6 +630,20 @@ const RENDER = {
         <div class="meta">${esc(x.channel_name)} · Pack ${esc(x.course)} · ${esc(x.date)}</div></div>
       <div class="right"><span class="pill ${x.status === "APPROVED" ? "ok" : "bad"}">${esc(x.status)}</span></div></div>`).join("")
       : empty("No channel logs yet.");
+  },
+
+  stats: d => {
+    const bar = p => `<div style="height:8px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden;margin:8px 0 4px"><div style="height:100%;width:${Math.min(100, p)}%;background:linear-gradient(90deg,var(--accent),#f59e0b)"></div></div>`;
+    const np = d.total ? (100 - d.pct).toFixed(1) : 0;
+    $("#list").innerHTML = `
+      <div class="stats">
+        <div class="stat"><div class="k">Total bot users</div><div class="v">${d.total}</div></div>
+        <div class="stat"><div class="k">Bought at least one pack</div><div class="v">${d.buyers} <span class="muted" style="font-size:14px">(${d.pct}%)</span></div>${bar(d.pct)}</div>
+        <div class="stat"><div class="k">Not bought yet</div><div class="v">${d.not_bought} <span class="muted" style="font-size:14px">(${np}%)</span></div>${bar(np)}</div>
+      </div>
+      <div class="label-s">Per channel / pack</div>
+      ${d.courses.length ? d.courses.map(c => `<div class="row" style="flex-wrap:wrap"><div class="grow"><div class="title">${esc(c.name)}</div><div class="meta mono">${esc(c.course_id)}</div></div>
+        <div class="right"><span class="amount">${c.buyers} users</span><span class="pill">${c.pct}%</span></div>${bar(c.pct)}</div>`).join("") : empty("No packs yet.")}`;
   },
 
   broadcast: list => {

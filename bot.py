@@ -1451,6 +1451,7 @@ ADMIN_CATEGORIES = {
     "broadcast": ("📢 Broadcast & Users", [
         ("📢 Advanced Broadcast", "admin_broadcast"),
         ("👥 User Info", "admin_user_info"),
+        ("🎁 Manual Grant (Give Course)", "admin_manual_grant"),
         ("🚫 Ban / Unban", "admin_ban_menu"),
     ]),
 }
@@ -1864,6 +1865,29 @@ def handle_all_messages(message):
                     bot.send_message(chat_id,f"✅ <b>Global Button Added! ({len(admin_data[chat_id]['buttons'])})</b>\nSend another or Finish:", reply_markup=m, parse_mode="HTML")
                 except Exception: bot.send_message(chat_id,"❌ Format error. <code>Name - Link</code>", parse_mode="HTML")
             return
+        elif step == "MG_USER":
+            kind, val = parse_ban_target(message.text.strip())
+            if not kind:
+                return bot.send_message(chat_id, "❌ Send a valid User ID (numbers) or @username.", parse_mode="HTML")
+            if kind == "id":
+                u = users_col.find_one({"user_id": val}) or {}
+                uid = val
+            else:
+                u = users_col.find_one({"username": {"$regex": "^" + re.escape(val) + "$", "$options": "i"}}) or {}
+                uid = u.get("user_id")
+            if not uid:
+                return bot.send_message(chat_id, "❌ User not found in the bot. Send the numeric User ID instead.", parse_mode="HTML")
+            admin_data[chat_id].update({"step": "MG_COURSE", "mg_uid": uid, "mg_username": u.get("username") or ""})
+            return bot.send_message(chat_id, "✏️ Now send the <b>Course ID</b> to give (e.g. <code>c_12345</code>):", parse_mode="HTML")
+        elif step == "MG_COURSE":
+            cid = message.text.strip()
+            course = courses_col.find_one({"course_id": cid})
+            if not course:
+                return bot.send_message(chat_id, "❌ Course ID not found. Send the correct ID:", parse_mode="HTML")
+            admin_data[chat_id].update({"step": "MG_READY", "mg_course": cid})
+            d = admin_data[chat_id]
+            m = InlineKeyboardMarkup().row(InlineKeyboardButton("✅ Done", callback_data="mg_done"), InlineKeyboardButton("❌ Cancel", callback_data="mg_cancel"))
+            return bot.send_message(chat_id, f"🎁 <b>Confirm manual grant</b>\nUser: <code>{d['mg_uid']}</code> {('@' + d['mg_username']) if d.get('mg_username') else ''}\nCourse: <code>{cid}</code>\n\nPress <b>Done</b> to give it.", reply_markup=m, parse_mode="HTML")
         elif step in ("BAN_TARGET", "UNBAN_TARGET"):
             tgt = message.text.strip()
             kind, _ = parse_ban_target(tgt)
@@ -2745,6 +2769,23 @@ def handle_buttons(call):
             m = InlineKeyboardMarkup().row(InlineKeyboardButton("➕ Add Another", callback_data="batch_add_next")).row(InlineKeyboardButton("✅ Finish Batch", callback_data="batch_finish"))
             bot.edit_message_text("✅ <b>Pack saved to batch!</b>", chat_id=chat_id, message_id=msg_id, reply_markup=m, parse_mode="HTML")
             
+    elif data == "admin_manual_grant":
+        admin_data[chat_id] = {"step": "MG_USER"}
+        bot.edit_message_text("🎁 <b>Manual Grant</b>\nSend the customer's User ID (numbers) or @username:", chat_id=chat_id, message_id=msg_id, reply_markup=InlineKeyboardMarkup().row(InlineKeyboardButton("🔙 Back", callback_data="back_to_admin")), parse_mode="HTML")
+    elif data == "mg_done":
+        d = admin_data.get(chat_id, {})
+        if not d.get("mg_uid") or not d.get("mg_course"):
+            bot.edit_message_text("❌ Session expired. Start again from the admin panel.", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+            return
+        admin_data.pop(chat_id, None)
+        try:
+            manual_grant_course(d["mg_uid"], d.get("mg_username", ""), d["mg_course"])
+            bot.edit_message_text(f"✅ <b>Granted.</b> Course <code>{d['mg_course']}</code> given to <code>{d['mg_uid']}</code>.", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+        except Exception as e:
+            bot.edit_message_text(f"❌ Grant failed: {e}", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
+    elif data == "mg_cancel":
+        admin_data.pop(chat_id, None)
+        bot.edit_message_text("❌ Manual grant cancelled.", chat_id=chat_id, message_id=msg_id, parse_mode="HTML")
     elif data == "admin_user_info":
         recs = list(purchases_col.find().sort("_id", -1).limit(15))
         txt = "👥 <b>Recent Purchases:</b>\n\n" + "".join(f"👤 {r.get('username')} | 📅 {r.get('date', '')[:10]} | 📚 <code>{r.get('item_info')}</code>\n" for r in recs) if recs else "No purchases yet."
@@ -3736,6 +3777,32 @@ def _purchase_rows(purchases):
             "rate": _rate_of(p),
         })
     return rows
+
+def manual_grant_course(user_id, username, course_id):
+    """Admin ने हाथ से कोर्स दिया: order record बनाता है और उसी तरह delivery करता है जैसे approve होने पर होती है"""
+    if not courses_col.find_one({"course_id": course_id}):
+        raise ValueError("Course not found")
+    order_id = f"GRANT{int(time.time() * 1000)}"
+    order = {"order_id": order_id, "chat_id": user_id, "user_id": user_id, "course_id": course_id,
+             "amount": 0, "status": "PENDING", "created_at": get_ist_time(),
+             "user_mention": f"@{username}" if username else f"User ({user_id})"}
+    orders_col.insert_one(dict(order))
+    deliver_course_to_buyer(order, is_manual=True)
+
+@app.route("/dashboard/api/stats")
+@require_auth
+def api_stats():
+    total = users_col.count_documents({})
+    buyers = len(purchases_col.distinct("user_id"))
+    rows = []
+    for c in courses_col.find({}, {"course_id": 1, "title": 1, "channel_name": 1}):
+        cid = c.get("course_id")
+        n = len(purchases_col.distinct("user_id", {"item_info": {"$regex": "^" + re.escape(cid) + " \\|"}}))
+        rows.append({"course_id": cid, "name": c.get("channel_name") or c.get("title") or cid,
+                     "buyers": n, "pct": round(n * 100 / total, 1) if total else 0})
+    rows.sort(key=lambda r: -r["buyers"])
+    return jsonify({"total": total, "buyers": buyers, "not_bought": max(total - buyers, 0),
+                    "pct": round(buyers * 100 / total, 1) if total else 0, "courses": rows})
 
 @app.route("/dashboard/api/users")
 @require_auth
