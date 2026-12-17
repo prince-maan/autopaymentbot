@@ -148,11 +148,17 @@ def install(g):
         except (TypeError, ValueError):
             return 10
 
+    flow_replace = g["flow_replace"]
+
     def send_clean(chat_id, text, reply_markup=None, msg_type="general"):
+        """Re-Join / Transfer का हर नया मैसेज आए तो पिछला flow मैसेज अपने-आप हटता है"""
         try:
-            return bot.send_message(chat_id, text, reply_markup=reply_markup, parse_mode="HTML", msg_type=msg_type)
+            m = bot.send_message(chat_id, text, reply_markup=reply_markup, parse_mode="HTML", msg_type=msg_type)
         except Exception:
-            return bot.send_message(chat_id, re.sub(r"<[^>]*>", "", text), reply_markup=reply_markup, msg_type=msg_type)
+            m = bot.send_message(chat_id, re.sub(r"<[^>]*>", "", text), reply_markup=reply_markup, msg_type=msg_type)
+        try: flow_replace(chat_id, getattr(m, "message_id", None))
+        except Exception: pass
+        return m
 
     def blocked(uid, uname=None):
         return is_banned(uid, uname) or (is_maintenance_mode() and not is_admin(uid))
@@ -769,6 +775,70 @@ def install(g):
             return jsonify({"status": "success"})
         return jsonify(get_extra_texts())
 
+    def _bm_buttons(lst):
+        out = []
+        for b in (lst or [])[:8]:
+            t = str(b.get("text", "")).strip()[:64]
+            u = str(b.get("url", "")).strip()
+            if not t: continue
+            if not (u.lower() == "close" or u.startswith("http")):
+                raise ValueError(f"Button '{t}': link https:// से शुरू होना चाहिए (या close)")
+            out.append({"text": t, "url": u, "style": str(b.get("style", "")).lower()})
+        return out
+
+    def _bm_photo(v):
+        v = str(v or "").strip()
+        if v and not v.startswith("http"):
+            raise ValueError("Photo का link https:// से शुरू होना चाहिए (या खाली छोड़ें)")
+        return v[:500]
+
+    @app.route("/dashboard/api/bot-msgs", methods=["GET", "POST"])
+    @require_auth
+    def api_bot_msgs():
+        if request.method == "GET":
+            return jsonify({"qr": g["get_qr_cfg"](), "success": g["get_success_cfg"]()})
+        d = request.json or {}
+        if d.get("reset"):
+            settings_col.delete_one({"_id": "qr_msg_cfg"}); g["invalidate_cache"]("qr_msg_cfg")
+            settings_col.delete_one({"_id": "success_msg_cfg"}); g["invalidate_cache"]("success_msg_cfg")
+            return jsonify({"status": "success"})
+        try:
+            q = d.get("qr") or {}
+            qr_cfg = {
+                "text": str(q.get("text", ""))[:1500],
+                "chat_label": str(q.get("chat_label", "")).strip()[:64],
+                "chat_enabled": bool(q.get("chat_enabled", True)),
+                "cancel_label": str(q.get("cancel_label", "")).strip()[:64],
+                "buttons": _bm_buttons(q.get("buttons")),
+                "updated_at": get_ist_time(),
+            }
+            sc = d.get("success") or {}
+            def _btn(x, default):
+                x = x or {}
+                return {"text": str(x.get("text", "")).strip()[:64] or default,
+                        "style": str(x.get("style", "")).lower(), "enabled": bool(x.get("enabled", True))}
+            succ = {
+                "header": str(sc.get("header", ""))[:1000],
+                "between": str(sc.get("between", ""))[:2000],
+                "text": str(sc.get("between", ""))[:2000],
+                "body": str(sc.get("body", ""))[:1000],
+                "photo": _bm_photo(sc.get("photo")),
+                "main_btn": _btn(sc.get("main_btn"), "📢 Send Request"),
+                "buttons": _bm_buttons(sc.get("buttons")),
+                "received_text": str(sc.get("received_text", ""))[:1000],
+                "received_photo": _bm_photo(sc.get("received_photo")),
+                "received_btn": _btn(sc.get("received_btn"), "📺 Open Channel"),
+                "received_buttons": _bm_buttons(sc.get("received_buttons")),
+                "updated_at": get_ist_time(),
+            }
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        settings_col.update_one({"_id": "qr_msg_cfg"}, {"$set": qr_cfg}, upsert=True)
+        g["invalidate_cache"]("qr_msg_cfg")
+        settings_col.update_one({"_id": "success_msg_cfg"}, {"$set": succ}, upsert=True)
+        g["invalidate_cache"]("success_msg_cfg")
+        return jsonify({"status": "success"})
+
     @app.route("/dashboard/api/banned-requests")
     @require_auth
     def api_banned_requests():
@@ -884,4 +954,25 @@ def install(g):
     html = html.replace(
         'first_exact_amount: get("first_exact_amount"),',
         'first_exact_amount: get("first_exact_amount"), enable_rejoin: get("enable_rejoin"), enable_data_transfer: get("enable_data_transfer"),', 1)
+    RENDER_BM = BM_RENDER_JS
+    ACTIONS_BM = BM_ACTIONS_JS
+
+    # ---------- Dashboard: "Bot messages" tab ----------
+    html = html.replace('["delivery", "Post-purchase message", "check"],',
+        '["delivery", "Post-purchase message", "check"], ["botmsgs", "Bot messages", "check"],', 1)
+    html = html.replace('delivery: "Post-purchase message",',
+        'delivery: "Post-purchase message", botmsgs: "Bot messages",', 1)
+    html = html.replace('delivery: "Text and buttons shown right after a payment.",',
+        'delivery: "Text and buttons shown right after a payment.", botmsgs: "Every message the customer gets, in order. Edit text, buttons and photos here.",', 1)
+    html = html.replace('delivery: () => `<div id="list"></div>`,',
+        'delivery: () => `<div id="list"></div>`, botmsgs: () => `<div id="list"></div>`,', 1)
+    html = html.replace('delivery: () => api("/dashboard/api/success-msg"),',
+        'delivery: () => api("/dashboard/api/success-msg"), botmsgs: () => api("/dashboard/api/bot-msgs"),', 1)
+    html = html.replace('  delivery: c => {', RENDER_BM + '  delivery: c => {', 1)
+    html = html.replace('"del-admin": async el => {', ACTIONS_BM + '"del-admin": async el => {', 1)
     g["DASHBOARD_HTML"] = html
+
+
+# Dashboard JS for the 'Bot messages' tab (kept as plain strings)
+BM_RENDER_JS = '  botmsgs: c => {\n    const bmRow = b => `<div class="bm-btn-row" style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) auto;gap:8px;margin-bottom:8px">\n      <input class="bm-bt" placeholder="Button name" value="${esc(b.text || "")}">\n      <input class="bm-bu" placeholder="https://... or close" value="${esc(b.url || "")}">\n      <button class="btn danger sm" data-act="bm-del-btn">X</button></div>`;\n    const btns = (step, arr) => `<div class="label-s" style="margin-top:14px">Extra buttons</div>\n      <div id="bm-${step}-btns">${(arr || []).map(bmRow).join("")}</div>\n      <button class="btn sm" data-act="bm-add-btn" data-step="${step}">+ Add button</button>`;\n    const f = (id, lbl, val, hint, multi) => `<div class="field" style="margin-bottom:12px"><label>${esc(lbl)}</label>\n      ${multi ? `<textarea id="${id}" style="min-height:95px">${esc(val || "")}</textarea>` : `<input id="${id}" value="${esc(val || "")}">`}\n      ${hint ? `<div class="hint">${esc(hint)}</div>` : ""}</div>`;\n    const tg = (id, lbl, on) => `<label class="toggle-row"><span class="lbl">${esc(lbl)}</span><input type="checkbox" id="${id}" ${on ? "checked" : ""}></label>`;\n    const q = c.qr, s = c.success;\n    $("#list").innerHTML = `\n      <div class="card"><div class="label-s">Step 1 · Customer taps Buy</div><h3>1. UPI QR message</h3>\n        <p class="sub-h">QR image अपने आप बनता है। नीचे का text उसी के साथ जाता है। Payment होते ही यह मैसेज हट जाता है।</p>\n        ${f("bm-qr-text", "Text under QR", q.text, "Placeholders: {user} {order} {amount} {minutes}", true)}\n        ${f("bm-qr-chat", "Chat button name", q.chat_label)}\n        ${tg("bm-qr-chat-on", "Show Chat with Me button", q.chat_enabled)}\n        ${f("bm-qr-cancel", "Cancel button name", q.cancel_label)}\n        ${btns("qr", q.buttons)}</div>\n      <div class="card"><div class="label-s">Step 2 · Payment verified</div><h3>2. Payment Done message</h3>\n        <p class="sub-h">Payment के बाद customer को यही मैसेज दिखता है।</p>\n        ${f("bm-pay-header", "Heading", s.header)}\n        ${f("bm-pay-between", "Extra text (optional)", s.between, "", true)}\n        ${f("bm-pay-body", "Instruction text", s.body, "", true)}\n        ${f("bm-pay-photo", "Photo link (optional)", s.photo, "https:// link to an image. Empty = no photo")}\n        ${f("bm-pay-btn", "Channel button name", s.main_btn && s.main_btn.text)}\n        ${tg("bm-pay-btn-on", "Show channel button", !(s.main_btn && s.main_btn.enabled === false))}\n        ${btns("pay", s.buttons)}</div>\n      <div class="card"><div class="label-s">Step 3 · After join request</div><h3>3. Request received message</h3>\n        <p class="sub-h">Customer ने join request भेजी और approval मिल गया, तब यह मैसेज आता है।</p>\n        ${f("bm-rcv-text", "Text", s.received_text, "", true)}\n        ${f("bm-rcv-photo", "Photo link (optional)", s.received_photo, "https:// link to an image. Empty = no photo")}\n        ${f("bm-rcv-btn", "Open channel button name", s.received_btn && s.received_btn.text)}\n        ${btns("rcv", s.received_buttons)}</div>\n      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-bottom:24px">\n        <button class="btn ghost" data-act="bm-reset">Reset to default</button>\n        <button class="btn primary" data-act="bm-save">Save messages</button></div>`;\n  },\n'
+BM_ACTIONS_JS = '  "bm-add-btn": el => {\n    const box = document.getElementById("bm-" + el.dataset.step + "-btns");\n    if(box) box.insertAdjacentHTML("beforeend", `<div class="bm-btn-row" style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) auto;gap:8px;margin-bottom:8px"><input class="bm-bt" placeholder="Button name"><input class="bm-bu" placeholder="https://... or close"><button class="btn danger sm" data-act="bm-del-btn">X</button></div>`);\n  },\n  "bm-del-btn": el => { el.closest(".bm-btn-row").remove(); },\n  "bm-save": async () => {\n    const v = id => { const e = document.getElementById(id); return e ? e.value : ""; };\n    const on = id => { const e = document.getElementById(id); return e ? e.checked : true; };\n    const readBtns = step => [...document.querySelectorAll(`#bm-${step}-btns .bm-btn-row`)].map(r => ({text: r.querySelector(".bm-bt").value, url: r.querySelector(".bm-bu").value}));\n    const body = {\n      qr: {text: v("bm-qr-text"), chat_label: v("bm-qr-chat"), chat_enabled: on("bm-qr-chat-on"), cancel_label: v("bm-qr-cancel"), buttons: readBtns("qr")},\n      success: {header: v("bm-pay-header"), between: v("bm-pay-between"), body: v("bm-pay-body"), photo: v("bm-pay-photo"),\n        main_btn: {text: v("bm-pay-btn"), enabled: on("bm-pay-btn-on")}, buttons: readBtns("pay"),\n        received_text: v("bm-rcv-text"), received_photo: v("bm-rcv-photo"), received_btn: {text: v("bm-rcv-btn"), enabled: true}, received_buttons: readBtns("rcv")},\n    };\n    await api("/dashboard/api/bot-msgs", {method: "POST", body});\n    toast("Messages saved"); delete cache.botmsgs; loadView(true);\n  },\n  "bm-reset": async () => {\n    const ok = await confirmBox({title: "Reset bot messages?", text: "All messages go back to the default text and buttons.", okText: "Reset"});\n    if(!ok) return;\n    await api("/dashboard/api/bot-msgs", {method: "POST", body: {reset: true}});\n    toast("Reset done"); delete cache.botmsgs; loadView(true);\n  },\n'

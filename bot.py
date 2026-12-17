@@ -456,6 +456,24 @@ bot.send_document = tracked_send_document
 bot.send_media_group = orig_send_media_group
 
 # ==========================================
+# 🔁 FLOW MESSAGES: नया flow मैसेज आए तो पिछला flow मैसेज अपने-आप हटे
+# (Payment Done, Request received, Re-Join, Transfer वगैरह). QR और course content अलग रहते हैं.
+# ==========================================
+FLOW_LAST = {}
+flow_lock = threading.Lock()
+
+def flow_replace(chat_id, new_msg_id=None):
+    """चैट का पिछला flow मैसेज हटाता है; new_msg_id नया 'current' बनता है (None = सिर्फ़ हटाओ)"""
+    if not isinstance(chat_id, int) or chat_id <= 0: return
+    with flow_lock:
+        old = FLOW_LAST.get(chat_id, [])
+        FLOW_LAST[chat_id] = [new_msg_id] if new_msg_id else []
+    for mid in old:
+        if mid and mid != new_msg_id:
+            try: bot.delete_message(chat_id, mid)
+            except Exception as e: print(f"ℹ️ flow delete skipped ({mid}): {e}", flush=True)
+
+# ==========================================
 # 📸 QR CODE & CUSTOM FRAME GENERATOR
 # ==========================================
 FRAME_QR_BOX = (485, 552, 1562, 1631)      
@@ -1068,6 +1086,9 @@ SUCC_DEFAULTS = {
     "buttons": [],
     "received_text": "✅ <b>You have been added to this channel.</b>\nTap the button below to open the channel.",
     "received_btn": {"text": "📺 Open Channel", "style": "primary", "enabled": True},
+    "photo": "",
+    "received_photo": "",
+    "received_buttons": [],
 }
 
 def get_success_cfg():
@@ -1081,7 +1102,25 @@ def get_success_cfg():
     for k in ("main_btn", "received_btn"):
         if isinstance(saved.get(k), dict): cfg[k].update(saved[k])
     if isinstance(saved.get("buttons"), list): cfg["buttons"] = saved["buttons"]
+    cfg["photo"] = str(saved.get("photo") or "")
+    cfg["received_photo"] = str(saved.get("received_photo") or "")
+    if isinstance(saved.get("received_buttons"), list): cfg["received_buttons"] = saved["received_buttons"]
     return cfg
+
+QR_DEFAULT_TEXT = ("👤 <b>User:</b> {user}\n🆔 <b>Order:</b> <code>{order}</code>\n💰 <b>Amount:</b> ₹{amount}\n"
+    "⚠️ <b>Please pay the exact amount shown.</b>\n⏳ <i>QR will expire in {minutes} minutes.</i>\n\n"
+    "⚡ <b>Scan & Pay to get automatically added to the Channel/Group!</b>")
+
+def get_qr_cfg():
+    """QR मैसेज की settings (Dashboard > Bot messages). खाली हो तो default."""
+    saved = get_cached_setting("qr_msg_cfg") or {}
+    return {
+        "text": saved.get("text") or QR_DEFAULT_TEXT,
+        "chat_label": saved.get("chat_label") or "💬 Chat with Me",
+        "chat_enabled": bool(saved.get("chat_enabled", True)),
+        "cancel_label": saved.get("cancel_label") or "❌ Cancel Order",
+        "buttons": saved.get("buttons") if isinstance(saved.get("buttons"), list) else [],
+    }
 
 def add_custom_buttons(markup, btns):
     for b in btns or []:
@@ -1122,20 +1161,30 @@ def send_html_safe(chat_id, text, markup=None, protect=False):
         plain = re.sub(r"<[^>]*>", "", text)
         return bot.send_message(chat_id, plain, reply_markup=markup, protect_content=protect, msg_type="purchase")
 
+def send_flow_msg(chat_id, text, markup=None, photo="", protect=False):
+    """Flow मैसेज: photo (अगर सेट हो) के साथ, वरना text. Photo fail हो तो text भेजता है"""
+    if photo:
+        try:
+            return bot.send_photo(chat_id, photo=photo, caption=text, reply_markup=markup, parse_mode="HTML", protect_content=protect, msg_type="purchase")
+        except Exception as e:
+            print(f"⚠️ flow photo failed, sending text: {e}", flush=True)
+    return send_html_safe(chat_id, text, markup, protect)
+
 def send_request_received(user_id, link, name=None):
-    """Join request उठने के बाद: 'request received' मैसेज + channel का बटन"""
+    """Join request उठने के बाद: 'request received' मैसेज + बटन (पिछला flow मैसेज हटेगा)"""
     scfg = get_success_cfg()
     rb = scfg["received_btn"]
     markup = InlineKeyboardMarkup()
     if rb.get("enabled", True) and link:
         markup.row(kbtn(rb.get("text") or "📺 Open Channel", url=link, style=rb.get("style")))
+    add_custom_buttons(markup, scfg.get("received_buttons"))
     text = scfg["received_text"]
     if name: text = f"📺 <b>{esc_html(name)}</b>\n" + text
     try:
-        orig_send_message(user_id, text, reply_markup=markup if markup.keyboard else None, parse_mode="HTML")
-    except Exception:
-        try: orig_send_message(user_id, re.sub(r"<[^>]*>", "", text), reply_markup=markup if markup.keyboard else None)
-        except Exception: pass
+        sent = send_flow_msg(user_id, text, markup if markup.keyboard else None, photo=scfg.get("received_photo", ""))
+        flow_replace(user_id, sent.message_id if sent is not None else None)
+    except Exception as e:
+        print(f"⚠️ request received send failed: {e}", flush=True)
 
 def deliver_course_to_buyer(order, sms_text=None, is_manual=False):
     order_id, chat_id, user_id, course_id = order["order_id"], order["chat_id"], order["user_id"], order["course_id"]
@@ -1151,11 +1200,18 @@ def deliver_course_to_buyer(order, sms_text=None, is_manual=False):
     state = get_user_state(user_id)
     if state and state.get("order_id") == order_id: clear_user_state(user_id)
     
-    qr_msg_id = user_qr_messages.get(chat_id) or order.get("qr_msg_id")
-    if qr_msg_id:
-        try: bot.delete_message(chat_id, qr_msg_id)
-        except Exception: pass
-    if chat_id in user_qr_messages: del user_qr_messages[chat_id]
+    # QR हटाओ: DB + order में सेव message ID से (memory खाली भी हो तो QR हट जाए)
+    qr_ids = set()
+    if order.get("qr_msg_id"): qr_ids.add(order["qr_msg_id"])
+    try:
+        rec_qr = orders_col.find_one({"order_id": order_id}, {"qr_msg_id": 1}) or {}
+        if rec_qr.get("qr_msg_id"): qr_ids.add(rec_qr["qr_msg_id"])
+    except Exception: pass
+    if not qr_ids and user_qr_messages.get(chat_id): qr_ids.add(user_qr_messages[chat_id])
+    for qmid in qr_ids:
+        try: bot.delete_message(chat_id, qmid)
+        except Exception as e: print(f"ℹ️ QR delete ({qmid}): {e}", flush=True)
+    if user_qr_messages.get(chat_id) in qr_ids: del user_qr_messages[chat_id]
 
     if not course:
         try: bot.send_message(chat_id, "⚠️ Payment verified, but pack not found. Please contact admin.", msg_type="general")
@@ -1186,7 +1242,8 @@ def deliver_course_to_buyer(order, sms_text=None, is_manual=False):
     if not markup.keyboard: markup = None
 
     try:
-        sent = send_html_safe(chat_id, final_text, markup, protect=is_protected())
+        sent = send_flow_msg(chat_id, final_text, markup, photo=scfg.get("photo", ""), protect=is_protected())
+        flow_replace(chat_id, sent.message_id if sent is not None else None)
         if is_channel and join_link and scfg["main_btn"].get("enabled", True) and sent is not None:
             join_prompts_col.update_one({"user_id": user_id, "course_id": course_id},
                 {"$set": {"chat_id": chat_id, "msg_id": sent.message_id, "invite_link": join_link, "created_at": get_ist_time(),
@@ -2485,13 +2542,21 @@ def handle_buttons(call):
                         return deliver_course_to_buyer(o_data, sms_text=sms_rec.get("raw_text"), is_manual=False)
 
                 qr_img_bio, clean_amt = generate_upi_qr(amt_key, order_id)
-                inv = f"👤 <b>User:</b> {call.from_user.first_name}\n🆔 <b>Order:</b> <code>{order_id}</code>\n💰 <b>Amount:</b> ₹{clean_amt}\n⚠️ <b>Please pay the exact amount shown.</b>\n⏳ <i>QR will expire in {QR_EXPIRY_SECONDS // 60} minutes.</i>\n\n⚡ <b>Scan & Pay to get automatically added to the Channel/Group!</b>"
-
+                qcfg = get_qr_cfg()
+                inv = (qcfg["text"].replace("{user}", esc_html(call.from_user.first_name or ""))
+                       .replace("{order}", order_id).replace("{amount}", str(clean_amt))
+                       .replace("{minutes}", str(QR_EXPIRY_SECONDS // 60)))
                 m = InlineKeyboardMarkup()
-                if CHAT_LINK: m.row(InlineKeyboardButton("💬 Chat with Me", url=CHAT_LINK))
-                m.row(InlineKeyboardButton("❌ Cancel Order", callback_data=f"cancel_order_{order_id}"))
-                
-                sent_msg = bot.send_photo(chat_id, photo=qr_img_bio, caption=inv, reply_markup=m, parse_mode="HTML", msg_type="general")
+                if CHAT_LINK and qcfg["chat_enabled"]: m.row(kbtn(qcfg["chat_label"], url=CHAT_LINK))
+                m.row(kbtn(qcfg["cancel_label"], callback_data=f"cancel_order_{order_id}"))
+                add_custom_buttons(m, qcfg["buttons"])
+                try:
+                    sent_msg = bot.send_photo(chat_id, photo=qr_img_bio, caption=inv, reply_markup=m, parse_mode="HTML", msg_type="general")
+                except Exception as e:
+                    print(f"⚠️ QR caption HTML failed, plain text: {e}", flush=True)
+                    qr_img_bio.seek(0)
+                    sent_msg = bot.send_photo(chat_id, photo=qr_img_bio, caption=re.sub(r"<[^>]*>", "", inv)[:1024], reply_markup=m, msg_type="general")
+                flow_replace(chat_id, None)  # पिछला flow मैसेज हटाओ (QR खुद payment/cancel/expire पर हटता है)
                 user_qr_messages[chat_id] = sent_msg.message_id
                 orders_col.update_one({"order_id": order_id}, {"$set": {"qr_msg_id": sent_msg.message_id}})
                 
