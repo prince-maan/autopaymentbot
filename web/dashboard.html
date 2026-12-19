@@ -298,12 +298,12 @@ const NAV = [
   ["Overview", [["home", "Dashboard", "users"], ["stats", "Customers", "users"]]],
   ["Sales", [["orders", "Orders", "check"], ["users", "Users & purchases", "users"], ["bans", "Ban list", "users"]]],
   ["Store", [["courses", "Courses", "check"], ["delivery", "Post-purchase message", "check"], ["offers", "Offers", "check"], ["logs", "Channel logs", "check"]]],
-  ["Messaging", [["broadcast", "Broadcast", "check"], ["menu", "Menu & live feed", "check"], ["sms", "SMS pool & trigger", "check"]]],
-  ["System", [["setup", "Bot setup", "check"], ["appupdate", "App update", "check"], ["settings", "Bot settings", "check"]]],
+  ["Messaging", [["broadcast", "Broadcast", "check"], ["menu", "Menu & live feed", "check"], ["sms", "SMS pool & trigger", "check"], ["forcejoin", "Force join", "check"]]],
+  ["System", [["setup", "Bot setup", "check"], ["appupdate", "App update", "check"], ["settings", "Bot settings", "check"], ["phone", "Phone connection", "check"]]],
 ];
-const TITLES = {home: "Dashboard", stats: "Customers", orders: "Orders", users: "Users & purchases", courses: "Courses", offers: "Offers",
+const TITLES = {home: "Dashboard", stats: "Customers", phone: "Phone connection", forcejoin: "Force join", orders: "Orders", users: "Users & purchases", courses: "Courses", offers: "Offers",
   menu: "Menu & live feed", bans: "Ban list", delivery: "Post-purchase message", logs: "Channel logs", broadcast: "Broadcast", sms: "SMS pool & trigger", settings: "Bot settings", setup: "Bot setup", search: "Search"};
-const SUBS = {home: "Overview of today's store activity.", stats: "How many customers bought each pack or channel.", orders: "Approve or cancel payment requests.",
+const SUBS = {home: "Overview of today's store activity.", phone: "MacroDroid pings the server. You get an alert when the phone goes silent.", forcejoin: "Users must join these channels before they can use the bot.", stats: "How many customers bought each pack or channel.", orders: "Approve or cancel payment requests.",
   users: "Every user and the courses they bought.", courses: "Browse, inspect and remove packs.",
   menu: "Bottom buttons in the bot and the public live purchase feed.", bans: "Block users by ID or @username, for a set time or forever.", delivery: "Text and buttons shown right after a payment.", offers: "Discount links for customers.", logs: "Channel join requests.", broadcast: "Message all users, and remove sent messages.",
   sms: "Bank SMS pool and manual payment trigger.", settings: "Maintenance and auto-clean options.", setup: "MongoDB link, bot token, IDs and payment details. Saving restarts the bot."};
@@ -338,6 +338,8 @@ const SHELL = {
     </div></div><div id="list"></div>`,
   logs: () => `<div id="list"></div>`,
   stats: () => `<div id="list"></div>`,
+  phone: () => `<div id="list"></div>`,
+  forcejoin: () => `<div id="list"></div>`,
   broadcast: () => `<div class="card"><h3>New broadcast</h3><p class="sub-h">Sent to every user. HTML tags like &lt;b&gt; are supported.</p>
     <textarea id="bc-msg" placeholder="Write your message…"></textarea>
     <div style="margin-top:12px;display:flex;justify-content:flex-end"><button class="btn primary" data-act="send-broadcast">Send to all users</button></div></div>
@@ -365,6 +367,8 @@ const FETCH = {
   offers: () => api("/dashboard/api/offers"),
   logs: () => api("/dashboard/api/channel-logs"),
   stats: () => api("/dashboard/api/stats"),
+  phone: () => api("/dashboard/api/phone"),
+  forcejoin: () => api("/dashboard/api/force-join"),
   broadcast: () => api("/dashboard/api/broadcasts"),
   sms: () => api("/dashboard/api/sms-pool"),
   settings: () => api("/dashboard/api/system-settings"),
@@ -471,6 +475,15 @@ async function pollFeedJob(){
     if(box && (j.status === "running" || j.status === "stopping")) { feedPolling = false; setTimeout(pollFeedJob, 2000); return; }
   }catch(e){ /* ignore, try again on next render */ }
   feedPolling = false;
+}
+
+function fjRow(ch){
+  ch = ch || {};
+  return `<div class="fj-row" style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(0,1fr) auto;gap:8px;margin-bottom:8px">
+    <input class="fj-b" placeholder="Button text" value="${esc(ch.button || "")}">
+    <input class="fj-u" placeholder="https://t.me/..." value="${esc(ch.url || "")}">
+    <input class="fj-c" placeholder="-100... or @name (optional)" value="${esc(ch.chat || "")}">
+    <button class="btn danger sm" data-act="fj-del">X</button></div>`;
 }
 
 const RENDER = {
@@ -644,6 +657,51 @@ const RENDER = {
       <div class="label-s">Per channel / pack</div>
       ${d.courses.length ? d.courses.map(c => `<div class="row" style="flex-wrap:wrap"><div class="grow"><div class="title">${esc(c.name)}</div><div class="meta mono">${esc(c.course_id)}</div></div>
         <div class="right"><span class="amount">${c.buyers} users</span><span class="pill">${c.pct}%</span></div>${bar(c.pct)}</div>`).join("") : empty("No packs yet.")}`;
+  },
+
+  phone: c => {
+    const cfg = c.cfg;
+    const ago = c.ever ? Math.round((Date.now() / 1000 - c.last_ts) / 60) : null;
+    const threshold = cfg.interval_min * 2 + 2;
+    const status = !c.ever ? `<span class="pill">Never connected</span>`
+      : ago <= threshold ? `<span class="pill ok">Connected</span>`
+      : `<span class="pill bad">Silent for ${ago} min</span>`;
+    $("#list").innerHTML = `
+      <div class="card"><h3>Status</h3>
+        <p class="sub-h">Last ping: ${c.ever ? esc(c.last_seen) : "none yet"} &nbsp; ${status}</p></div>
+      <div class="card"><h3>MacroDroid ping</h3>
+        <p class="sub-h">In MacroDroid, add a repeat timer and an HTTP GET request to the URL below. Set the same timer here.</p>
+        <div class="field"><label>URL to call</label><input readonly value="${esc(c.ping_url)}" onclick="this.select()"></div>
+        <div class="toggle-row"><div class="lbl">Alerts ON<small>Get a message when the phone goes silent</small></div>
+          <input type="checkbox" id="ph-on" ${cfg.enabled ? "checked" : ""}></div>
+        <div class="field" style="margin-top:12px"><label>Ping every (minutes)</label>
+          <input id="ph-int" type="number" min="1" max="1440" value="${cfg.interval_min}">
+          <div class="hint">Examples: 2, 5, 20, 60 (1 hour), 120 (2 hours). Alert fires after about ${threshold} minutes of silence.</div></div>
+        <div class="field"><label>Send alert to</label>
+          <select id="ph-to">
+            <option value="both" ${cfg.alert_to === "both" ? "selected" : ""}>Admin DM and log channel</option>
+            <option value="admin" ${cfg.alert_to === "admin" ? "selected" : ""}>Admin DM only</option>
+            <option value="channel" ${cfg.alert_to === "channel" ? "selected" : ""}>Log channel only</option>
+          </select></div>
+        <div style="display:flex;justify-content:flex-end"><button class="btn primary" data-act="phone-save">Save</button></div></div>`;
+  },
+
+  forcejoin: c => {
+    $("#list").innerHTML = `
+      <div class="card"><h3>Force join</h3>
+        <p class="sub-h">Before a user can use the bot, they must join the channels below. Keep it OFF until everything is set up.</p>
+        <div class="toggle-row"><div class="lbl">Force join ON<small>When OFF, the bot works as normal</small></div>
+          <input type="checkbox" id="fj-on" ${c.enabled ? "checked" : ""}></div>
+        <div class="field" style="margin-top:12px"><label>Message text (shown on top)</label>
+          <textarea id="fj-text">${esc(c.text)}</textarea>
+          <div class="hint">HTML works, e.g. &lt;b&gt;bold&lt;/b&gt;.</div></div>
+        <div class="field"><label>Retry button text</label><input id="fj-retry" value="${esc(c.retry_label)}"></div>
+      </div>
+      <div class="card"><h3>Channel buttons</h3>
+        <p class="sub-h">One row per channel. The channel ID or @username is used to check whether the user joined (the bot must be an admin of that channel). Leave it empty to skip the check.</p>
+        <div id="fj-rows">${(c.channels || []).map(fjRow).join("")}</div>
+        <button class="btn sm" data-act="fj-add">+ Add channel</button></div>
+      <div style="display:flex;justify-content:flex-end"><button class="btn primary" data-act="fj-save">Save</button></div>`;
   },
 
   broadcast: list => {
@@ -896,6 +954,31 @@ async function saveMenuButton(again){
 }
 
 const ACTIONS = {
+  "phone-save": async () => {
+    try{
+      await api("/dashboard/api/phone", {method: "POST", body: {
+        enabled: $("#ph-on").checked,
+        interval_min: parseInt($("#ph-int").value, 10),
+        alert_to: $("#ph-to").value}});
+      toast("Saved");
+      refresh();
+    }catch(e){ toast(e.message, "err"); }
+  },
+  "fj-add": () => { $("#fj-rows").insertAdjacentHTML("beforeend", fjRow({})); },
+  "fj-del": el => { el.closest(".fj-row").remove(); },
+  "fj-save": async () => {
+    const channels = [...document.querySelectorAll(".fj-row")].map(r => ({
+      button: r.querySelector(".fj-b").value.trim(),
+      url: r.querySelector(".fj-u").value.trim(),
+      chat: r.querySelector(".fj-c").value.trim()}));
+    try{
+      await api("/dashboard/api/force-join", {method: "POST", body: {
+        enabled: $("#fj-on").checked, text: $("#fj-text").value,
+        retry_label: $("#fj-retry").value, channels}});
+      toast("Saved");
+      refresh();
+    }catch(e){ toast(e.message, "err"); }
+  },
   "approve": async el => {
     const ok = await confirmBox({title: "Approve this payment?", text: "The customer will receive the course immediately.", okText: "Approve", danger: false});
     if(!ok) return;

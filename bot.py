@@ -1504,9 +1504,13 @@ def cancel_command(message):
     admin_data.pop(uid, None)
     bot.send_message(uid, "❌ <b>Cancelled.</b>\nAny ongoing process has been stopped. Send /start.", parse_mode="HTML", msg_type="general")
 
+def fj_gate(*a, **k): return False  # असली function guard_features.install() लगाता है
+def fj_retry(call): return None
+
 @bot.message_handler(commands=["start"])
 def start_command(message):
     if is_banned(message.chat.id, getattr(message.from_user, "username", None)): return
+    if fj_gate(message.chat.id, text=message.text, message_id=message.message_id): return
     user_id = message.chat.id
     
     if is_maintenance_mode() and not is_admin(user_id):
@@ -1628,6 +1632,7 @@ def handle_all_messages(message):
         orig_send_message(user_id, "⚠ <b>Bot is currently under maintenance.</b>\nServers are busy or undergoing updates. Please try again after some time.", parse_mode="HTML")
         return
     if is_banned(user_id, getattr(message.from_user, "username", None)): return
+    if fj_gate(user_id, text=getattr(message, "text", None), message_id=message.message_id): return
     if message.content_type == "text":
         mb = find_menu_button(message.text)
         if mb:
@@ -2193,6 +2198,11 @@ def handle_buttons(call):
     chat_id = call.message.chat.id
     msg_id = call.message.message_id
     data = call.data
+    if data == "fj_retry": return fj_retry(call)
+    if fj_gate(chat_id):
+        try: bot.answer_callback_query(call.id)
+        except Exception: pass
+        return
 
     if data.startswith("mbtn_"):
         try: idx = int(data[5:])
@@ -4152,6 +4162,8 @@ def start_polling():
 
 import extra_features
 extra_features.install(globals())
+import guard_features
+guard_features.install(globals())
 
 if __name__ == "__main__":
     print(f"🟢 BOT BUILD: {BOT_BUILD}", flush=True)
